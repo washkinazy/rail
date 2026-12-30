@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/washkinazy/vantage/compare/v0.1.3...v0.1.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** refresh Vantage dependencies and CI components ([#9](https://github.com/washkinazy/vantage/issues/9)) ([e5d4856](https://github.com/washkinazy/vantage/commit/e5d4856874a71eb7b7554beb967015be4e3cbe09))
+
 ## [0.1.3](https://github.com/washkinazy/vantage/compare/v0.1.2...v0.1.3) (2026-12-30)
 
 
