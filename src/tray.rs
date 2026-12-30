@@ -1,0 +1,597 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    fs::File,
+    io::{Cursor, Read},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use iced::{
+    Subscription,
+    futures::SinkExt,
+    stream,
+    widget::{image, svg},
+};
+use zbus::{
+    Connection, OwnedVariant, Proxy,
+    fdo::{DBusProxy, RequestNameFlags},
+    message::Header,
+    names::BusName,
+    object_server::SignalEmitter,
+};
+
+use crate::Message;
+
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+const ITEM: &str = "org.kde.StatusNotifierItem";
+const MENU: &str = "com.canonical.dbusmenu";
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ItemId {
+    name: String,
+    path: String,
+}
+
+impl ItemId {
+    fn parse(identifier: &str) -> Option<Self> {
+        let (name, path) = identifier.split_once('/').map_or_else(
+            || (identifier, "/StatusNotifierItem".to_owned()),
+            |(name, path)| (name, format!("/{path}")),
+        );
+        BusName::try_from(name).ok()?;
+        zbus::ObjectPath::try_from(path.as_str()).ok()?;
+        Some(Self {
+            name: name.to_owned(),
+            path,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Icon {
+    Bitmap(image::Handle),
+    Vector(svg::Handle),
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub id: ItemId,
+    pub label: String,
+    pub icon: Option<Icon>,
+    pub is_menu: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tray {
+    pub connection: Connection,
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Menu {
+    pub item: ItemId,
+    pub path: String,
+    pub title: String,
+    pub parent: i32,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub submenu: bool,
+}
+
+#[derive(Default)]
+struct Watcher {
+    items: BTreeSet<String>,
+    hosts: BTreeSet<String>,
+}
+
+#[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+impl Watcher {
+    async fn register_status_notifier_item(
+        &mut self,
+        service: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let identifier = if service.starts_with('/') {
+            let sender = header
+                .sender()
+                .ok_or_else(|| zbus::fdo::Error::InvalidArgs("missing sender".into()))?;
+            format!("{sender}{service}")
+        } else if service.contains('/') {
+            service.to_owned()
+        } else {
+            format!("{service}/StatusNotifierItem")
+        };
+        if ItemId::parse(&identifier).is_none() {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "invalid notifier item".into(),
+            ));
+        }
+        if self.items.len() < 128 && self.items.insert(identifier.clone()) {
+            Self::status_notifier_item_registered(&emitter, &identifier).await?;
+            self.registered_status_notifier_items_changed(&emitter)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn register_status_notifier_host(
+        &mut self,
+        service: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let name = if service.starts_with('/') {
+            header.sender().map(|name| name.as_str()).unwrap_or(service)
+        } else {
+            service
+        };
+        if BusName::try_from(name).is_err() {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "invalid notifier host".into(),
+            ));
+        }
+        if self.hosts.len() < 64 && self.hosts.insert(name.into()) {
+            Self::status_notifier_host_registered(&emitter).await?;
+            self.is_status_notifier_host_registered_changed(&emitter)
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn protocol_version(&self) -> i32 {
+        0
+    }
+
+    #[zbus(property)]
+    fn is_status_notifier_host_registered(&self) -> bool {
+        !self.hosts.is_empty()
+    }
+
+    #[zbus(property)]
+    fn registered_status_notifier_items(&self) -> Vec<String> {
+        self.items.iter().cloned().collect()
+    }
+
+    #[zbus(signal)]
+    async fn status_notifier_item_registered(
+        emitter: &SignalEmitter<'_>,
+        service: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn status_notifier_item_unregistered(
+        emitter: &SignalEmitter<'_>,
+        service: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn status_notifier_host_registered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+pub fn subscription() -> Subscription<Message> {
+    Subscription::run(events)
+}
+
+fn events() -> impl iced::futures::Stream<Item = Message> {
+    stream::channel(4, async |mut tx| {
+        loop {
+            {
+                let connection =
+                    zbus::connection::Builder::session().method_timeout(Duration::from_secs(2));
+                let observed: Result<()> = async {
+                    let connection = connection
+                        .serve_at(WATCHER_PATH, Watcher::default())
+                        .build()
+                        .await?;
+                    let dbus = DBusProxy::new(&connection).await?;
+                    let my_name = connection.unique_name().context("get notifier host name")?;
+                    let mut last_owner = None;
+                    let mut icons = ThemeIcons::default();
+                    loop {
+                        let name = BusName::try_from(WATCHER)?;
+                        if !dbus.name_has_owner(name.clone()).await? {
+                            // Join a host that wins the race. Never replace Waybar's watcher.
+                            let _ = connection
+                                .request_name_with_flags(WATCHER, RequestNameFlags::DO_NOT_QUEUE)
+                                .await;
+                        }
+                        let owner = dbus.get_name_owner(name).await?;
+                        let watcher =
+                            Proxy::new(&connection, owner.as_str(), WATCHER_PATH, WATCHER).await?;
+                        if last_owner.as_ref() != Some(&owner) {
+                            watcher
+                                .call::<_, _, ()>("RegisterStatusNotifierHost", &my_name.as_str())
+                                .await?;
+                        }
+                        let own_watcher = owner.as_str() == my_name.as_str();
+                        last_owner = Some(owner.clone());
+                        let identifiers: Vec<String> = watcher
+                            .get_property("RegisteredStatusNotifierItems")
+                            .await?;
+                        let mut items = Vec::new();
+                        let mut absent = Vec::new();
+                        for identifier in identifiers.into_iter().take(48) {
+                            let Some(id) = ItemId::parse(&identifier) else {
+                                continue;
+                            };
+                            if own_watcher
+                                && !dbus
+                                    .name_has_owner(BusName::try_from(id.name.as_str())?)
+                                    .await?
+                            {
+                                absent.push(identifier);
+                                continue;
+                            }
+                            if let Ok(Some(item)) = read_item(&connection, id, &mut icons).await {
+                                items.push(item);
+                            }
+                        }
+                        if !absent.is_empty() {
+                            let local = connection
+                                .object_server()
+                                .interface::<_, Watcher>(WATCHER_PATH)
+                                .await?;
+                            let mut state = local.get_mut().await;
+                            for identifier in absent {
+                                if state.items.remove(&identifier) {
+                                    Watcher::status_notifier_item_unregistered(
+                                        local.signal_emitter(),
+                                        &identifier,
+                                    )
+                                    .await?;
+                                }
+                            }
+                            state
+                                .registered_status_notifier_items_changed(local.signal_emitter())
+                                .await?;
+                        }
+                        tx.send(Message::Tray(Some(Tray {
+                            connection: connection.clone(),
+                            items,
+                        })))
+                        .await?;
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+                .await;
+                if observed.is_err() && tx.send(Message::Tray(None)).await.is_err() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    })
+}
+
+#[derive(Default)]
+struct ThemeIcons(HashMap<(String, Option<String>), Option<Icon>>);
+
+impl ThemeIcons {
+    fn get(&mut self, name: String, custom: Option<String>) -> Option<Icon> {
+        if name.is_empty() {
+            return None;
+        }
+        if self.0.len() >= 128 {
+            self.0.clear();
+        }
+        self.0
+            .entry((name, custom))
+            .or_insert_with_key(|(name, custom)| theme_icon(name, custom.as_deref()))
+            .clone()
+    }
+}
+
+async fn read_item(
+    connection: &Connection,
+    id: ItemId,
+    icons: &mut ThemeIcons,
+) -> Result<Option<Item>> {
+    let proxy = Proxy::new(connection, id.name.as_str(), id.path.as_str(), ITEM).await?;
+    let status = proxy
+        .get_property::<String>("Status")
+        .await
+        .unwrap_or_default();
+    if status == "Passive" {
+        return Ok(None);
+    }
+    let title = proxy
+        .get_property::<String>("Title")
+        .await
+        .unwrap_or_default();
+    let app_id = proxy.get_property::<String>("Id").await.unwrap_or_default();
+    let attention = status == "NeedsAttention";
+    let icon_name = proxy
+        .get_property::<String>(if attention {
+            "AttentionIconName"
+        } else {
+            "IconName"
+        })
+        .await
+        .unwrap_or_default();
+    let custom_theme = proxy.get_property::<String>("IconThemePath").await.ok();
+    let icon = if let Some(icon) = icons.get(icon_name, custom_theme) {
+        Some(icon)
+    } else {
+        let pictures = proxy
+            .get_property::<Vec<(i32, i32, Vec<u8>)>>(if attention {
+                "AttentionIconPixmap"
+            } else {
+                "IconPixmap"
+            })
+            .await
+            .unwrap_or_default();
+        pixmap(pictures)
+    };
+    let label = [title.as_str(), app_id.as_str(), id.name.as_str()]
+        .into_iter()
+        .find(|part| !part.trim().is_empty())
+        .unwrap_or("Tray item");
+    let is_menu = proxy.get_property("ItemIsMenu").await.unwrap_or(false);
+    let label = label
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(120)
+        .collect();
+    Ok(Some(Item {
+        label,
+        id,
+        icon,
+        is_menu,
+    }))
+}
+
+fn pixmap(pictures: Vec<(i32, i32, Vec<u8>)>) -> Option<Icon> {
+    let (width, height, mut pixels) = pictures
+        .into_iter()
+        .filter(|(width, height, pixels)| {
+            (1..=256).contains(width)
+                && (1..=256).contains(height)
+                && pixels.len() == (*width as usize) * (*height as usize) * 4
+        })
+        .min_by_key(|(w, h, _)| (w.abs_diff(18) + h.abs_diff(18), -(w * h)))?;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.rotate_left(1);
+    }
+    Some(Icon::Bitmap(image::Handle::from_rgba(
+        width as u32,
+        height as u32,
+        pixels,
+    )))
+}
+
+fn theme_icon(name: &str, custom: Option<&str>) -> Option<Icon> {
+    if name.is_empty() || name.len() > 256 {
+        return None;
+    }
+    if Path::new(name).is_absolute() {
+        return file_icon(Path::new(name));
+    }
+    if name.contains('/') || name == "." || name == ".." {
+        return None;
+    }
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let mut roots = Vec::new();
+    if let Some(path) = custom.map(PathBuf::from).filter(|path| path.is_absolute()) {
+        roots.push(path);
+    }
+    if let Some(home) = home {
+        roots.push(home.join(".local/share/icons"));
+        roots.push(home.join(".icons"));
+    }
+    roots.push(PathBuf::from("/usr/share/icons"));
+    roots.push(PathBuf::from("/usr/share/pixmaps"));
+    for root in roots {
+        for extension in ["png", "svg"] {
+            let file = format!("{name}.{extension}");
+            if let Some(icon) = file_icon(&root.join(&file)) {
+                return Some(icon);
+            }
+            for theme in ["hicolor", "Adwaita", "breeze", "Papirus"] {
+                for size in [
+                    "22x22", "24x24", "16x16", "32x32", "48x48", "scalable", "symbolic",
+                ] {
+                    for category in ["status", "apps", "devices", "actions"] {
+                        if let Some(icon) =
+                            file_icon(&root.join(theme).join(size).join(category).join(&file))
+                        {
+                            return Some(icon);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn file_icon(path: &Path) -> Option<Icon> {
+    const LIMIT: u64 = 512 * 1024;
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    match path.extension()?.to_str()? {
+        "svg" => Some(Icon::Vector(svg::Handle::from_memory(bytes))),
+        "png" => {
+            let reader =
+                ::image::ImageReader::with_format(Cursor::new(bytes), ::image::ImageFormat::Png);
+            let mut reader = reader;
+            let mut limits = ::image::Limits::default();
+            limits.max_image_width = Some(512);
+            limits.max_image_height = Some(512);
+            limits.max_alloc = Some(4 * 1024 * 1024);
+            reader.limits(limits);
+            let image = reader.decode().ok()?.into_rgba8();
+            Some(Icon::Bitmap(image::Handle::from_rgba(
+                image.width(),
+                image.height(),
+                image.into_raw(),
+            )))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Click {
+    Primary,
+    Secondary,
+    Context,
+}
+
+pub async fn click(connection: &Connection, item: Item, click: Click) -> Result<Option<Menu>> {
+    let proxy = Proxy::new(
+        connection,
+        item.id.name.as_str(),
+        item.id.path.as_str(),
+        ITEM,
+    )
+    .await?;
+    let method = match click {
+        Click::Secondary => "SecondaryActivate",
+        Click::Primary if !item.is_menu => "Activate",
+        _ => {
+            if let Ok(path) = proxy.get_property::<zbus::OwnedObjectPath>("Menu").await
+                && path.as_str() != "/"
+                && let Ok(menu) =
+                    menu_at(connection, item.id.clone(), path.to_string(), item.label, 0).await
+                && !menu.entries.is_empty()
+            {
+                return Ok(Some(menu));
+            }
+            "ContextMenu"
+        }
+    };
+    proxy.call::<_, _, ()>(method, &(0_i32, 0_i32)).await?;
+    Ok(None)
+}
+
+type Properties = HashMap<String, OwnedVariant>;
+type Layout = (i32, Properties, Vec<OwnedVariant>);
+
+pub async fn menu_at(
+    connection: &Connection,
+    item: ItemId,
+    path: String,
+    title: String,
+    parent: i32,
+) -> Result<Menu> {
+    let proxy = Proxy::new(connection, item.name.as_str(), path.as_str(), MENU).await?;
+    let _ = proxy.call::<_, _, bool>("AboutToShow", &(parent,)).await;
+    let properties = [
+        "label",
+        "visible",
+        "enabled",
+        "type",
+        "children-display",
+        "toggle-type",
+        "toggle-state",
+    ];
+    let (_, layout): (u32, Layout) = proxy
+        .call("GetLayout", &(parent, 1_i32, properties.as_slice()))
+        .await?;
+    let entries = layout
+        .2
+        .into_iter()
+        .take(40)
+        .filter_map(|child| {
+            let (id, props, _): Layout = child.try_into().ok()?;
+            let get_string = |key| props.get(key).and_then(|v| <&str>::try_from(v).ok());
+            let get_bool = |key| props.get(key).and_then(|v| bool::try_from(v).ok());
+            if get_bool("visible") == Some(false) || get_string("type") == Some("separator") {
+                return None;
+            }
+            let label = get_string("label")?.replace('_', "");
+            let checked = props
+                .get("toggle-state")
+                .and_then(|v| i32::try_from(v).ok())
+                == Some(1);
+            let submenu = get_string("children-display") == Some("submenu");
+            let label: String = label
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(100)
+                .collect();
+            let prefix = if checked { "✓ " } else { "" };
+            let suffix = if submenu { " ›" } else { "" };
+            Some(Entry {
+                id,
+                label: format!("{prefix}{label}{suffix}"),
+                enabled: get_bool("enabled") != Some(false),
+                submenu,
+            })
+        })
+        .collect();
+    Ok(Menu {
+        item,
+        path,
+        title,
+        parent,
+        entries,
+    })
+}
+
+pub async fn activate_entry(connection: &Connection, menu: Menu, id: i32) -> Result<()> {
+    ensure!(
+        menu.entries
+            .iter()
+            .any(|entry| entry.id == id && entry.enabled && !entry.submenu),
+        "tray menu entry unavailable"
+    );
+    let proxy = Proxy::new(
+        connection,
+        menu.item.name.as_str(),
+        menu.path.as_str(),
+        MENU,
+    )
+    .await?;
+    let event_data = zbus::Variant::I32(0);
+    proxy
+        .call::<_, _, ()>("Event", &(id, "clicked", event_data, 0u32))
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_service_and_explicit_item_paths() {
+        assert_eq!(
+            ItemId::parse("org.example.Item").unwrap().path,
+            "/StatusNotifierItem"
+        );
+        assert_eq!(ItemId::parse(":1.6/Item7").unwrap().path, "/Item7");
+        assert!(ItemId::parse("/Item7").is_none());
+    }
+
+    #[test]
+    fn validates_tray_pixmap_dimensions() {
+        assert!(pixmap(vec![(256, 256, vec![0; 5])]).is_none());
+        assert!(pixmap(vec![(1, 1, vec![255, 0, 0, 0])]).is_some());
+    }
+}
