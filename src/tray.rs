@@ -4,16 +4,12 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
-use iced::{
-    Subscription,
-    futures::SinkExt,
-    stream,
-    widget::{image, svg},
-};
+use tokio::sync::mpsc::Sender;
 use zbus::{
     Connection, OwnedVariant, Proxy,
     fdo::{DBusProxy, RequestNameFlags},
@@ -50,13 +46,15 @@ impl ItemId {
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum Icon {
-    Bitmap(image::Handle),
-    Vector(svg::Handle),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Icon {
+    pub width: i32,
+    pub height: i32,
+    pub rgba: Arc<[u8]>,
+    pub premultiplied: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub id: ItemId,
     pub label: String,
@@ -179,99 +177,93 @@ impl Watcher {
     async fn status_notifier_host_registered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-pub fn subscription() -> Subscription<Message> {
-    Subscription::run(events)
-}
-
-fn events() -> impl iced::futures::Stream<Item = Message> {
-    stream::channel(4, async |mut tx| {
-        loop {
-            {
-                let connection =
-                    zbus::connection::Builder::session().method_timeout(Duration::from_secs(2));
-                let observed: Result<()> = async {
-                    let connection = connection
-                        .serve_at(WATCHER_PATH, Watcher::default())
-                        .build()
-                        .await?;
-                    let dbus = DBusProxy::new(&connection).await?;
-                    let my_name = connection.unique_name().context("get notifier host name")?;
-                    let mut last_owner = None;
-                    let mut icons = ThemeIcons::default();
-                    loop {
-                        let name = BusName::try_from(WATCHER)?;
-                        if !dbus.name_has_owner(name.clone()).await? {
-                            // Join a host that wins the race. Never replace Waybar's watcher.
-                            let _ = connection
-                                .request_name_with_flags(WATCHER, RequestNameFlags::DO_NOT_QUEUE)
-                                .await;
-                        }
-                        let owner = dbus.get_name_owner(name).await?;
-                        let watcher =
-                            Proxy::new(&connection, owner.as_str(), WATCHER_PATH, WATCHER).await?;
-                        if last_owner.as_ref() != Some(&owner) {
-                            watcher
-                                .call::<_, _, ()>("RegisterStatusNotifierHost", &my_name.as_str())
-                                .await?;
-                        }
-                        let own_watcher = owner.as_str() == my_name.as_str();
-                        last_owner = Some(owner.clone());
-                        let identifiers: Vec<String> = watcher
-                            .get_property("RegisteredStatusNotifierItems")
-                            .await?;
-                        let mut items = Vec::new();
-                        let mut absent = Vec::new();
-                        for identifier in identifiers.into_iter().take(48) {
-                            let Some(id) = ItemId::parse(&identifier) else {
-                                continue;
-                            };
-                            if own_watcher
-                                && !dbus
-                                    .name_has_owner(BusName::try_from(id.name.as_str())?)
-                                    .await?
-                            {
-                                absent.push(identifier);
-                                continue;
-                            }
-                            if let Ok(Some(item)) = read_item(&connection, id, &mut icons).await {
-                                items.push(item);
-                            }
-                        }
-                        if !absent.is_empty() {
-                            let local = connection
-                                .object_server()
-                                .interface::<_, Watcher>(WATCHER_PATH)
-                                .await?;
-                            let mut state = local.get_mut().await;
-                            for identifier in absent {
-                                if state.items.remove(&identifier) {
-                                    Watcher::status_notifier_item_unregistered(
-                                        local.signal_emitter(),
-                                        &identifier,
-                                    )
-                                    .await?;
-                                }
-                            }
-                            state
-                                .registered_status_notifier_items_changed(local.signal_emitter())
-                                .await?;
-                        }
-                        tx.send(Message::Tray(Some(Tray {
-                            connection: connection.clone(),
-                            items,
-                        })))
-                        .await?;
-                        tokio::time::sleep(Duration::from_secs(2)).await;
+pub async fn events(tx: Sender<Message>) {
+    loop {
+        {
+            let connection =
+                zbus::connection::Builder::session().method_timeout(Duration::from_secs(2));
+            let observed: Result<()> = async {
+                let connection = connection
+                    .serve_at(WATCHER_PATH, Watcher::default())
+                    .build()
+                    .await?;
+                let dbus = DBusProxy::new(&connection).await?;
+                let my_name = connection.unique_name().context("get notifier host name")?;
+                let mut last_owner = None;
+                let mut icons = ThemeIcons::default();
+                loop {
+                    let name = BusName::try_from(WATCHER)?;
+                    if !dbus.name_has_owner(name.clone()).await? {
+                        // Join a host that wins the race. Never replace Waybar's watcher.
+                        let _ = connection
+                            .request_name_with_flags(WATCHER, RequestNameFlags::DO_NOT_QUEUE)
+                            .await;
                     }
-                }
-                .await;
-                if observed.is_err() && tx.send(Message::Tray(None)).await.is_err() {
-                    return;
+                    let owner = dbus.get_name_owner(name).await?;
+                    let watcher =
+                        Proxy::new(&connection, owner.as_str(), WATCHER_PATH, WATCHER).await?;
+                    if last_owner.as_ref() != Some(&owner) {
+                        watcher
+                            .call::<_, _, ()>("RegisterStatusNotifierHost", &my_name.as_str())
+                            .await?;
+                    }
+                    let own_watcher = owner.as_str() == my_name.as_str();
+                    last_owner = Some(owner.clone());
+                    let identifiers: Vec<String> = watcher
+                        .get_property("RegisteredStatusNotifierItems")
+                        .await?;
+                    let mut items = Vec::new();
+                    let mut absent = Vec::new();
+                    for identifier in identifiers.into_iter().take(48) {
+                        let Some(id) = ItemId::parse(&identifier) else {
+                            continue;
+                        };
+                        if own_watcher
+                            && !dbus
+                                .name_has_owner(BusName::try_from(id.name.as_str())?)
+                                .await?
+                        {
+                            absent.push(identifier);
+                            continue;
+                        }
+                        if let Ok(Some(item)) = read_item(&connection, id, &mut icons).await {
+                            items.push(item);
+                        }
+                    }
+                    if !absent.is_empty() {
+                        let local = connection
+                            .object_server()
+                            .interface::<_, Watcher>(WATCHER_PATH)
+                            .await?;
+                        let mut state = local.get_mut().await;
+                        for identifier in absent {
+                            if state.items.remove(&identifier) {
+                                Watcher::status_notifier_item_unregistered(
+                                    local.signal_emitter(),
+                                    &identifier,
+                                )
+                                .await?;
+                            }
+                        }
+                        state
+                            .registered_status_notifier_items_changed(local.signal_emitter())
+                            .await?;
+                    }
+                    tx.send(Message::Tray(Some(Tray {
+                        connection: connection.clone(),
+                        items,
+                    })))
+                    .await?;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            .await;
+            if observed.is_err() && tx.send(Message::Tray(None)).await.is_err() {
+                return;
+            }
         }
-    })
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 #[derive(Default)]
@@ -363,11 +355,12 @@ fn pixmap(pictures: Vec<(i32, i32, Vec<u8>)>) -> Option<Icon> {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.rotate_left(1);
     }
-    Some(Icon::Bitmap(image::Handle::from_rgba(
-        width as u32,
-        height as u32,
-        pixels,
-    )))
+    Some(Icon {
+        width,
+        height,
+        rgba: pixels.into(),
+        premultiplied: false,
+    })
 }
 
 fn theme_icon(name: &str, custom: Option<&str>) -> Option<Icon> {
@@ -434,7 +427,7 @@ fn file_icon(path: &Path) -> Option<Icon> {
         return None;
     }
     match path.extension()?.to_str()? {
-        "svg" => Some(Icon::Vector(svg::Handle::from_memory(bytes))),
+        "svg" => render_svg_icon(&bytes),
         "png" => {
             let reader =
                 ::image::ImageReader::with_format(Cursor::new(bytes), ::image::ImageFormat::Png);
@@ -445,14 +438,61 @@ fn file_icon(path: &Path) -> Option<Icon> {
             limits.max_alloc = Some(4 * 1024 * 1024);
             reader.limits(limits);
             let image = reader.decode().ok()?.into_rgba8();
-            Some(Icon::Bitmap(image::Handle::from_rgba(
-                image.width(),
-                image.height(),
-                image.into_raw(),
-            )))
+            Some(Icon {
+                width: image.width() as i32,
+                height: image.height() as i32,
+                rgba: image.into_raw().into(),
+                premultiplied: false,
+            })
         }
         _ => None,
     }
+}
+
+fn render_svg_icon(bytes: &[u8]) -> Option<Icon> {
+    use resvg::{tiny_skia, usvg};
+    const SIZE: u32 = 36;
+    let options = usvg::Options {
+        // Tray icons supplied over D-Bus must not resolve external resources.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    // Parse plain XML only. Tray metadata can select the file, so reject
+    // compressed SVGs and DTD expansion and cap the number of XML nodes.
+    let xml = std::str::from_utf8(bytes).ok()?;
+    let document = usvg::roxmltree::Document::parse_with_options(
+        xml,
+        usvg::roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 16_384,
+        },
+    )
+    .ok()?;
+    if document
+        .descendants()
+        .any(|node| node.ancestors().nth(64).is_some())
+    {
+        return None;
+    }
+    let tree = usvg::Tree::from_xmltree(&document, &options).ok()?;
+    let width = tree.size().width();
+    let height = tree.size().height();
+    let scale = SIZE as f32 / width.max(height);
+    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
+        (SIZE as f32 - width * scale) / 2.0,
+        (SIZE as f32 - height * scale) / 2.0,
+    );
+    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE)?;
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some(Icon {
+        width: SIZE as i32,
+        height: SIZE as i32,
+        rgba: pixmap.take().into(),
+        premultiplied: true,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -593,5 +633,22 @@ mod tests {
     fn validates_tray_pixmap_dimensions() {
         assert!(pixmap(vec![(256, 256, vec![0; 5])]).is_none());
         assert!(pixmap(vec![(1, 1, vec![255, 0, 0, 0])]).is_some());
+    }
+
+    #[test]
+    fn renders_plain_svg_without_dtd_expansion() {
+        let icon = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+            <rect width="8" height="8" fill="red"/>
+        </svg>"#;
+        let raster = render_svg_icon(icon).unwrap();
+        assert_eq!((raster.width, raster.height), (36, 36));
+        assert_eq!(&raster.rgba[..4], &[255, 0, 0, 255]);
+
+        let with_dtd = [
+            b"<!DOCTYPE svg [<!ENTITY test 'ignored'>]>".as_slice(),
+            icon.as_slice(),
+        ]
+        .concat();
+        assert!(render_svg_icon(&with_dtd).is_none());
     }
 }

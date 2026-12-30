@@ -8,14 +8,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use iced::{Subscription, futures::SinkExt, stream};
 use niri_ipc::{Action, Event, Reply, Request, Workspace, WorkspaceReferenceArg};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, mpsc::Sender},
     time::{interval, sleep, timeout},
 };
 
@@ -23,15 +22,6 @@ use crate::Message;
 
 const RETRY: Duration = Duration::from_secs(2);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
-
-pub fn subscriptions() -> Subscription<Message> {
-    Subscription::batch([
-        Subscription::run(workspace_events),
-        Subscription::run(audio_events),
-        Subscription::run(privacy_events),
-        Subscription::run(periodic),
-    ])
-}
 
 pub async fn command(program: &str, args: &[&str]) -> Result<String> {
     let output = timeout(
@@ -123,36 +113,34 @@ async fn send_niri(socket: &mut UnixStream, request: Request) -> Result<()> {
     Ok(())
 }
 
-fn workspace_events() -> impl iced::futures::Stream<Item = Message> {
-    stream::channel(8, async |mut tx| {
-        loop {
-            let mut workspaces = Vec::new();
-            let _: Result<()> = async {
-                let mut socket = niri_connection().await?;
-                send_niri(&mut socket, Request::EventStream).await?;
-                let mut events = BufReader::new(socket).lines();
-                let line = events
-                    .next_line()
-                    .await?
-                    .context("Niri closed its event stream")?;
-                serde_json::from_str::<Reply>(&line)?.map_err(anyhow::Error::msg)?;
-                while let Some(line) = events.next_line().await? {
-                    if let Ok(event) = serde_json::from_str::<Event>(&line)
-                        && apply_workspace_event(&mut workspaces, event)
-                    {
-                        tx.send(Message::Workspaces(Some(workspaces.clone())))
-                            .await?;
-                    }
+pub async fn workspace_events(tx: Sender<Message>) {
+    loop {
+        let mut workspaces = Vec::new();
+        let _: Result<()> = async {
+            let mut socket = niri_connection().await?;
+            send_niri(&mut socket, Request::EventStream).await?;
+            let mut events = BufReader::new(socket).lines();
+            let line = events
+                .next_line()
+                .await?
+                .context("Niri closed its event stream")?;
+            serde_json::from_str::<Reply>(&line)?.map_err(anyhow::Error::msg)?;
+            while let Some(line) = events.next_line().await? {
+                if let Ok(event) = serde_json::from_str::<Event>(&line)
+                    && apply_workspace_event(&mut workspaces, event)
+                {
+                    tx.send(Message::Workspaces(Some(workspaces.clone())))
+                        .await?;
                 }
-                Ok(())
             }
-            .await;
-            if tx.send(Message::Workspaces(None)).await.is_err() {
-                return;
-            }
-            sleep(RETRY).await;
+            Ok(())
         }
-    })
+        .await;
+        if tx.send(Message::Workspaces(None)).await.is_err() {
+            return;
+        }
+        sleep(RETRY).await;
+    }
 }
 
 fn apply_workspace_event(workspaces: &mut Vec<Workspace>, event: Event) -> bool {
@@ -234,44 +222,42 @@ async fn audio_state() -> Option<Audio> {
     })
 }
 
-fn audio_events() -> impl iced::futures::Stream<Item = Message> {
-    stream::channel(8, async |mut tx| {
-        loop {
-            let child = Command::new("pactl")
-                .arg("subscribe")
-                .env("LC_ALL", "C")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn();
-            let mut previous = audio_state().await;
-            if tx.send(Message::Audio(previous)).await.is_err() {
-                return;
-            }
-            if let Ok(mut child) = child
-                && let Some(stdout) = child.stdout.take()
-            {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if !line.contains(" on sink ")
-                        && !line.contains(" on server ")
-                        && !line.contains(" on card ")
-                    {
-                        continue;
-                    }
-                    let current = audio_state().await;
-                    if current != previous {
-                        previous = current;
-                        if tx.send(Message::Audio(current)).await.is_err() {
-                            return;
-                        }
+pub async fn audio_events(tx: Sender<Message>) {
+    loop {
+        let child = Command::new("pactl")
+            .arg("subscribe")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn();
+        let mut previous = audio_state().await;
+        if tx.send(Message::Audio(previous)).await.is_err() {
+            return;
+        }
+        if let Ok(mut child) = child
+            && let Some(stdout) = child.stdout.take()
+        {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if !line.contains(" on sink ")
+                    && !line.contains(" on server ")
+                    && !line.contains(" on card ")
+                {
+                    continue;
+                }
+                let current = audio_state().await;
+                if current != previous {
+                    previous = current;
+                    if tx.send(Message::Audio(current)).await.is_err() {
+                        return;
                     }
                 }
             }
-            sleep(RETRY).await;
         }
-    })
+        sleep(RETRY).await;
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -280,19 +266,17 @@ pub struct Privacy {
     pub screen: Vec<String>,
 }
 
-fn privacy_events() -> impl iced::futures::Stream<Item = Message> {
-    stream::channel(8, async |mut tx| {
-        loop {
-            let disconnected = monitor_privacy(&mut tx).await;
-            if disconnected.is_err() && tx.send(Message::Privacy(None)).await.is_err() {
-                return;
-            }
-            sleep(RETRY).await;
+pub async fn privacy_events(tx: Sender<Message>) {
+    loop {
+        let disconnected = monitor_privacy(&tx).await;
+        if disconnected.is_err() && tx.send(Message::Privacy(None)).await.is_err() {
+            return;
         }
-    })
+        sleep(RETRY).await;
+    }
 }
 
-async fn monitor_privacy(tx: &mut iced::futures::channel::mpsc::Sender<Message>) -> Result<()> {
+async fn monitor_privacy(tx: &Sender<Message>) -> Result<()> {
     let mut child = Command::new("pw-dump")
         .args(["--monitor", "--no-colors"])
         .stdin(Stdio::null())
@@ -424,34 +408,32 @@ pub struct Camera {
     pub unavailable: bool,
 }
 
-fn periodic() -> impl iced::futures::Stream<Item = Message> {
-    stream::channel(8, async |mut tx| {
-        let mut counter = cpu_counters();
-        let mut cpu_timer = interval(Duration::from_secs(5));
-        let mut privacy_timer = interval(Duration::from_secs(2));
-        cpu_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        privacy_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = cpu_timer.tick() => {
-                    let next = cpu_counters();
-                    let cpu = counter.zip(next).and_then(|((old_idle, old_total), (idle, total))| {
-                        let total = total.checked_sub(old_total)?;
-                        let idle = idle.checked_sub(old_idle)?;
-                        (total > 0).then(|| percent(total.saturating_sub(idle), total))
-                    });
-                    counter = next;
-                    let metrics = Metrics { cpu, memory: memory() };
-                    if tx.send(Message::Metrics(metrics)).await.is_err() { return; }
-                }
-                _ = privacy_timer.tick() => {
-                    let (network, camera) = tokio::join!(network(), camera());
-                    if tx.send(Message::Network(network)).await.is_err()
-                        || tx.send(Message::Camera(camera)).await.is_err() { return; }
-                }
+pub async fn periodic(tx: Sender<Message>) {
+    let mut counter = cpu_counters();
+    let mut cpu_timer = interval(Duration::from_secs(5));
+    let mut privacy_timer = interval(Duration::from_secs(2));
+    cpu_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    privacy_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = cpu_timer.tick() => {
+                let next = cpu_counters();
+                let cpu = counter.zip(next).and_then(|((old_idle, old_total), (idle, total))| {
+                    let total = total.checked_sub(old_total)?;
+                    let idle = idle.checked_sub(old_idle)?;
+                    (total > 0).then(|| percent(total.saturating_sub(idle), total))
+                });
+                counter = next;
+                let metrics = Metrics { cpu, memory: memory() };
+                if tx.send(Message::Metrics(metrics)).await.is_err() { return; }
+            }
+            _ = privacy_timer.tick() => {
+                let (network, camera) = tokio::join!(network(), camera());
+                if tx.send(Message::Network(network)).await.is_err()
+                    || tx.send(Message::Camera(camera)).await.is_err() { return; }
             }
         }
-    })
+    }
 }
 
 fn percent(value: u64, total: u64) -> u8 {

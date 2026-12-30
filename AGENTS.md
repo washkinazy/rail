@@ -32,7 +32,7 @@ can auto-merge after validation. Release Please owns version bumps.
 
 ## Architecture and implementation
 
-- Keep compositor, mixer, and tray integrations independent of Iced layout.
+- Keep compositor, mixer, and tray integrations independent of the GTK layout.
 - Support parallel testing with Waybar. Preserve its ownership of the status
   notifier watcher when it is running.
 - Treat compositor, D-Bus, and subprocess data as external input. Keep commands

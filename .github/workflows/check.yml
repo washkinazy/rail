@@ -72,18 +72,7 @@ jobs:
           curl --fail --silent --show-error --location "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$archive" -o "$RUNNER_TEMP/$archive"
           echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $RUNNER_TEMP/$archive" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" "${archive%.tgz}/cargo-audit"
-          args=(--deny unsound --deny yanked)
-          case "${GITHUB_REPOSITORY##*/}" in
-            veil|vantage)
-              # Iced's lockfile also includes its optional GPU renderer.
-              # Only waive the GPU dependency advisory when Linux builds contain no lru.
-              graph=$(cargo tree --locked --target x86_64-unknown-linux-gnu --prefix none --format '{p}')
-              if ! grep -q '^lru v' <<< "$graph"; then
-                args+=(--ignore RUSTSEC-2026-0253)
-              fi
-              ;;
-          esac
-          "$RUNNER_TEMP/${archive%.tgz}/cargo-audit" audit "${args[@]}"
+          "$RUNNER_TEMP/${archive%.tgz}/cargo-audit" audit --deny unsound --deny yanked
   check:
     needs: classify
     if: needs.classify.outputs.build == 'true'
@@ -95,7 +84,7 @@ jobs:
     container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
     steps:
       - name: Install build tools and native libraries
-        run: dnf install -y git rust cargo rustfmt clippy gcc just python3 pkgconf-pkg-config wayland-devel libxkbcommon-devel pam-devel
+        run: dnf install -y git rust cargo rustfmt clippy gcc just python3 pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel wayland-devel libxkbcommon-devel pam-devel
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
