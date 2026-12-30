@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/washkinazy/vantage/compare/v0.1.2...v0.1.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** bump the cargo-routine group across 1 directory with 6 updates ([#2](https://github.com/washkinazy/vantage/issues/2)) ([417b402](https://github.com/washkinazy/vantage/commit/417b402668febd7345d91f738b9976e61d28770b))
+
 ## [0.1.2](https://github.com/washkinazy/vantage/compare/v0.1.1...v0.1.2) (2026-12-30)
 
 
