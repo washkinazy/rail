@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/washkinazy/vantage/compare/v0.1.1...v0.1.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** bump windows-core from 0.58.0 to 0.62.2 ([#4](https://github.com/washkinazy/vantage/issues/4)) ([94189d9](https://github.com/washkinazy/vantage/commit/94189d920659a1be0d8e8ca3b37d21427f3b72f3))
+
 ## [0.1.1](https://github.com/washkinazy/vantage/compare/v0.1.0...v0.1.1) (2026-12-30)
 
 
