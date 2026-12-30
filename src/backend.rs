@@ -98,6 +98,7 @@ pub async fn focus(id: u64) -> Result<()> {
             &mut socket,
             Request::Action(Action::FocusWorkspace {
                 reference: WorkspaceReferenceArg::Id(id),
+                skip_animation: false,
             }),
         )
         .await?;
