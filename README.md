@@ -1,7 +1,7 @@
 # Vantage
 
-Vantage is a Rust and Iced status panel for Niri. The first build uses a fixed
-bottom panel on each output so it can run alongside a top-mounted Waybar.
+Vantage is a Rust and Iced status panel for Niri. It displays a fixed top
+panel on each output.
 
 - Click a workspace to focus it, or scroll through the workspaces on that monitor.
 - See active microphone and video capture streams. The camera indicator uses

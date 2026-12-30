@@ -142,7 +142,7 @@ fn run() -> Result<()> {
     .wl_settings(ExWlSettings {
         shell_broadcast: shell_sender,
         layer_settings: LayerShellSettings {
-            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            anchor: Anchor::Top | Anchor::Left | Anchor::Right,
             layer: Layer::Top,
             size: LayerSize::fill_width(BAR_HEIGHT),
             exclusive_zone: BAR_HEIGHT as i32,
@@ -428,15 +428,15 @@ impl Panel {
             id,
             settings: NewLayerShellSettings {
                 anchor: if menu {
-                    Anchor::Bottom | Anchor::Right
+                    Anchor::Top | Anchor::Right
                 } else {
-                    Anchor::Bottom
+                    Anchor::Top
                 },
                 layer: Layer::Overlay,
                 size: LayerSize::px(width, height),
                 exclusive_zone: Some(-1),
                 margin: Some(Margin {
-                    bottom: BAR_HEIGHT as i32 + 6,
+                    top: BAR_HEIGHT as i32 + 6,
                     right: if menu { 10 } else { 0 },
                     ..Default::default()
                 }),
