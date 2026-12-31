@@ -36,3 +36,15 @@ actions expect the same programs or scripts used by the existing panel.
 
 Theme selection, configuration, module placement, and systemd units are tracked
 in [TODO.md](TODO.md).
+
+## Fedora RPM
+
+```sh
+sudo dnf copr enable washkinazy/vShell
+sudo dnf install vantage
+```
+
+The RPM installs `/usr/bin/vantage`. Update a session command that points directly
+to a local build before switching it to the packaged executable.
+
+See [release and COPR setup](packaging/COPR.md).

@@ -19,6 +19,10 @@
           "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(@.name.value == 'vantage')].version"
+        },
+        {
+          "type": "generic",
+          "path": "packaging/vantage.spec"
         }
       ]
     }
