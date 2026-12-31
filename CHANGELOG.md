@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/washkinazy/vantage/compare/v0.1.4...v0.2.0) (2026-12-31)
+
+
+### Features
+
+* publish Fedora packages through COPR ([#12](https://github.com/washkinazy/vantage/issues/12)) ([210fd57](https://github.com/washkinazy/vantage/commit/210fd57c7c9bb039d5b388718fe9b6ca8261d753))
+
 ## [0.1.4](https://github.com/washkinazy/vantage/compare/v0.1.3...v0.1.4) (2026-12-30)
 
 
