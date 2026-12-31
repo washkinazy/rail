@@ -21,7 +21,6 @@ Requires:       pulseaudio-utils
 Requires:       pipewire-utils
 Requires:       iproute
 Requires:       NetworkManager
-Requires:       niri
 Suggests:       btop
 Suggests:       kitty
 Suggests:       pavucontrol-qt
