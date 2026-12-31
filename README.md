@@ -1,7 +1,7 @@
 # Vantage
 
-Vantage is a Rust and Iced status panel for Niri. It displays a fixed top
-panel on each output.
+Vantage is a Rust and GTK 4 status panel for Niri. It displays a fixed top
+panel on each output and follows the desktop GTK settings.
 
 - Click a workspace to focus it, or scroll through the workspaces on that monitor.
 - See active microphone and video capture streams. The camera indicator uses
@@ -18,7 +18,8 @@ panel on each output.
 
 ## Local use
 
-Build with Rust and Just.
+Build with Rust and Just. On Fedora, install `gtk4-devel` and
+`gtk4-layer-shell-devel` before building.
 
 ```sh
 just install
