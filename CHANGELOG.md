@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/washkinazy/rail/compare/v0.3.0...v0.4.0) (2026-12-31)
+
+
+### Features
+
+* rename the Niri panel to Rail ([#21](https://github.com/washkinazy/rail/issues/21)) ([429047a](https://github.com/washkinazy/rail/commit/429047a66a629c18194f1acd94eef28e0aab2cc2))
+
 ## [0.3.0](https://github.com/washkinazy/rail/compare/v0.2.2...v0.3.0) (2026-12-31)
 
 
