@@ -1,0 +1,49 @@
+%global debug_package %{nil}
+
+Name:           vantage
+# x-release-please-start-version
+Version:        0.1.4
+# x-release-please-end
+Release:        1%{?dist}
+Summary:        Wayland status panel for Niri
+License:        MIT
+URL:            https://github.com/washkinazy/vantage
+Source0:        https://github.com/washkinazy/vantage/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+
+BuildRequires:  rust >= 1.89
+BuildRequires:  cargo
+BuildRequires:  gcc
+BuildRequires:  pkgconf-pkg-config
+BuildRequires:  gtk4-devel
+BuildRequires:  gtk4-layer-shell-devel
+Requires:       wireplumber
+Requires:       pulseaudio-utils
+Requires:       pipewire-utils
+Requires:       iproute
+Requires:       NetworkManager
+Requires:       niri
+Suggests:       btop
+Suggests:       kitty
+Suggests:       pavucontrol-qt
+
+%description
+Vantage is a GTK 4 status panel for Niri with workspace, audio, privacy,
+network and tray controls.
+
+%prep
+%autosetup
+
+%build
+cargo build --workspace --release --locked
+
+%check
+cargo test --workspace --release --locked --offline
+test "$(target/release/%{name} --version)" = "%{name} %{version}"
+
+%install
+install -Dm755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
+
+%files
+%license LICENSE
+%doc README.md CHANGELOG.md
+%{_bindir}/%{name}
