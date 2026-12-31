@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/washkinazy/vantage/compare/v0.2.2...v0.3.0) (2026-12-31)
+
+
+### Features
+
+* build and test Vantage with Podman ([#19](https://github.com/washkinazy/vantage/issues/19)) ([ea50c1a](https://github.com/washkinazy/vantage/commit/ea50c1a786ef68d4078a45d4890b06f897cfc528))
+
 ## [0.2.2](https://github.com/washkinazy/vantage/compare/v0.2.1...v0.2.2) (2026-12-31)
 
 
