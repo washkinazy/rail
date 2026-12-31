@@ -80,47 +80,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fedora: ['44', '45']
-    container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
+        fedora: ['45', rawhide]
+    env:
+      VANTAGE_FEDORA: ${{ matrix.fedora }}
     steps:
-      - name: Install build tools and native libraries
-        run: dnf install -y git rust cargo rustfmt clippy gcc just python3 pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel wayland-devel libxkbcommon-devel pam-devel dbus-daemon rpm-build tar gzip
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo fetch --locked --target x86_64-unknown-linux-gnu
-      - name: Check Rust source
+      - name: Install Podman and Just
         run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-          cargo test --workspace --locked --offline
-          dbus-run-session -- cargo test --workspace --locked --offline tray::tests::notifier_changes_refresh_before_the_next_poll -- --exact --ignored
-          cargo build --workspace --locked --offline
-          cargo doc --workspace --no-deps --locked --offline
+          sudo apt-get update
+          sudo apt-get install --yes podman just
+      - run: just check
       - name: Test local installation and removal
-        env:
-          CARGO_NET_OFFLINE: 'true'
         run: |
-          package=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["name"])')
-          install_home=$(mktemp -d "$RUNNER_TEMP/install.XXXXXX")
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          export HOME="$install_home"
-          export XDG_DATA_HOME="$install_home/.local/share"
+          install_dir=$(mktemp -d target/install.XXXXXX)
+          export VANTAGE_BIN_DIR="$PWD/$install_dir"
           just install
-          test "$("$HOME/.local/bin/$package" --version)" = "$package $(cat VERSION)"
+          test "$(just _container "/workspace/$install_dir/vantage" --version)" = "vantage $(cat VERSION)"
           just uninstall
-          test ! -e "$HOME/.local/bin/$package"
+          test ! -e "$VANTAGE_BIN_DIR/vantage"
       - name: Check package version
-        run: python3 scripts/check-version.py
+        run: just _container python3 scripts/check-version.py
       - name: Build and test RPM from this checkout
-        env:
-          CARGO_NET_OFFLINE: 'true'
         run: |
           version=$(cat VERSION)
-          topdir="$RUNNER_TEMP/rpmbuild"
+          topdir="target/podman/$VANTAGE_FEDORA/build/rpmbuild"
           mkdir -p "$topdir/SOURCES"
-          git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="vantage-$version/" HEAD > "$topdir/SOURCES/vantage-$version.tar.gz"
-          rpmbuild -ba --define "_topdir $topdir" packaging/vantage.spec
+          git archive --format=tar.gz --prefix="vantage-$version/" HEAD > "$topdir/SOURCES/vantage-$version.tar.gz"
+          just _container env -u CARGO_TARGET_DIR CARGO_NET_OFFLINE=true rpmbuild -ba --define "_topdir /build/rpmbuild" packaging/vantage.spec
   release-config:
     needs: classify
     if: needs.classify.outputs.markdown != 'true'
