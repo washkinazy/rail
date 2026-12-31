@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/washkinazy/vantage/compare/v0.2.1...v0.2.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **tray:** refresh Vantage on notifier signals ([#17](https://github.com/washkinazy/vantage/issues/17)) ([f10035a](https://github.com/washkinazy/vantage/commit/f10035af28838add21cbd2dc8c20740c532e0576))
+
 ## [0.2.1](https://github.com/washkinazy/vantage/compare/v0.2.0...v0.2.1) (2026-12-31)
 
 
