@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/washkinazy/vantage/compare/v0.2.0...v0.2.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **packaging:** stop requiring Niri ([#15](https://github.com/washkinazy/vantage/issues/15)) ([11e7b53](https://github.com/washkinazy/vantage/commit/11e7b53504f0b68d7aeedb3c4521ec42e1aedcbc))
+
 ## [0.2.0](https://github.com/washkinazy/vantage/compare/v0.1.4...v0.2.0) (2026-12-31)
 
 
