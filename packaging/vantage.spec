@@ -2,7 +2,7 @@
 
 Name:           vantage
 # x-release-please-start-version
-Version:        0.1.4
+Version:        0.2.0
 # x-release-please-end
 Release:        1%{?dist}
 Summary:        Wayland status panel for Niri
