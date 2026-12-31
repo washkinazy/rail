@@ -1,11 +1,11 @@
-# Working on Vantage
+# Working on Rail
 
-Vantage is a Rust Wayland panel. Target Fedora and Niri first. Read README.md
+Rail is a Rust Wayland panel. Target Fedora and Niri first. Read README.md
 for scope and behavior. Follow Vigil's branch, review, and validation pattern.
 
 - Keep application code here and session startup and personal preferences in
   the dotfiles repository. Preserve unrelated work.
-- For the local prototype, use `just install` to install to `~/.local/bin/vantage`.
+- For the local prototype, use `just install` to install to `~/.local/bin/rail`.
   Add Fedora RPM and COPR publishing when the suite is ready for packaging.
 - Do not select a license or claim compatibility with untested compositors.
 

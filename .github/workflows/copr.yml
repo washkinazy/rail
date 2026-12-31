@@ -50,11 +50,14 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$COPR_CONFIG"
+          specs=(packaging/*.spec)
+          test "${#specs[@]}" -eq 1
+          test -f "${specs[0]}"
           umask 077
           config=$(mktemp)
           trap 'rm -f "$config"' EXIT
           printf '%s\n' "$COPR_CONFIG" > "$config"
           copr-cli --config "$config" buildscm washkinazy/vShell \
-            --clone-url https://github.com/washkinazy/vantage.git \
+            --clone-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
             --type git --commit "$RELEASE_TAG" \
-            --subdir packaging --spec vantage.spec --method rpkg --enable-net on --nowait
+            --subdir packaging --spec "${specs[0]##*/}" --method rpkg --enable-net on --nowait

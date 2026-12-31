@@ -1,60 +1,60 @@
 # Changelog
 
-## [0.3.0](https://github.com/washkinazy/vantage/compare/v0.2.2...v0.3.0) (2026-12-31)
+## [0.3.0](https://github.com/washkinazy/rail/compare/v0.2.2...v0.3.0) (2026-12-31)
 
 
 ### Features
 
-* build and test Vantage with Podman ([#19](https://github.com/washkinazy/vantage/issues/19)) ([ea50c1a](https://github.com/washkinazy/vantage/commit/ea50c1a786ef68d4078a45d4890b06f897cfc528))
+* build and test Vantage with Podman ([#19](https://github.com/washkinazy/rail/issues/19)) ([ea50c1a](https://github.com/washkinazy/rail/commit/ea50c1a786ef68d4078a45d4890b06f897cfc528))
 
-## [0.2.2](https://github.com/washkinazy/vantage/compare/v0.2.1...v0.2.2) (2026-12-31)
-
-
-### Bug Fixes
-
-* **tray:** refresh Vantage on notifier signals ([#17](https://github.com/washkinazy/vantage/issues/17)) ([f10035a](https://github.com/washkinazy/vantage/commit/f10035af28838add21cbd2dc8c20740c532e0576))
-
-## [0.2.1](https://github.com/washkinazy/vantage/compare/v0.2.0...v0.2.1) (2026-12-31)
+## [0.2.2](https://github.com/washkinazy/rail/compare/v0.2.1...v0.2.2) (2026-12-31)
 
 
 ### Bug Fixes
 
-* **packaging:** stop requiring Niri ([#15](https://github.com/washkinazy/vantage/issues/15)) ([11e7b53](https://github.com/washkinazy/vantage/commit/11e7b53504f0b68d7aeedb3c4521ec42e1aedcbc))
+* **tray:** refresh Vantage on notifier signals ([#17](https://github.com/washkinazy/rail/issues/17)) ([f10035a](https://github.com/washkinazy/rail/commit/f10035af28838add21cbd2dc8c20740c532e0576))
 
-## [0.2.0](https://github.com/washkinazy/vantage/compare/v0.1.4...v0.2.0) (2026-12-31)
+## [0.2.1](https://github.com/washkinazy/rail/compare/v0.2.0...v0.2.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **packaging:** stop requiring Niri ([#15](https://github.com/washkinazy/rail/issues/15)) ([11e7b53](https://github.com/washkinazy/rail/commit/11e7b53504f0b68d7aeedb3c4521ec42e1aedcbc))
+
+## [0.2.0](https://github.com/washkinazy/rail/compare/v0.1.4...v0.2.0) (2026-12-31)
 
 
 ### Features
 
-* publish Fedora packages through COPR ([#12](https://github.com/washkinazy/vantage/issues/12)) ([210fd57](https://github.com/washkinazy/vantage/commit/210fd57c7c9bb039d5b388718fe9b6ca8261d753))
+* publish Fedora packages through COPR ([#12](https://github.com/washkinazy/rail/issues/12)) ([210fd57](https://github.com/washkinazy/rail/commit/210fd57c7c9bb039d5b388718fe9b6ca8261d753))
 
-## [0.1.4](https://github.com/washkinazy/vantage/compare/v0.1.3...v0.1.4) (2026-12-30)
-
-
-### Bug Fixes
-
-* **deps:** refresh Vantage dependencies and CI components ([#9](https://github.com/washkinazy/vantage/issues/9)) ([e5d4856](https://github.com/washkinazy/vantage/commit/e5d4856874a71eb7b7554beb967015be4e3cbe09))
-
-## [0.1.3](https://github.com/washkinazy/vantage/compare/v0.1.2...v0.1.3) (2026-12-30)
+## [0.1.4](https://github.com/washkinazy/rail/compare/v0.1.3...v0.1.4) (2026-12-30)
 
 
 ### Bug Fixes
 
-* **deps:** bump the cargo-routine group across 1 directory with 6 updates ([#2](https://github.com/washkinazy/vantage/issues/2)) ([417b402](https://github.com/washkinazy/vantage/commit/417b402668febd7345d91f738b9976e61d28770b))
+* **deps:** refresh Vantage dependencies and CI components ([#9](https://github.com/washkinazy/rail/issues/9)) ([e5d4856](https://github.com/washkinazy/rail/commit/e5d4856874a71eb7b7554beb967015be4e3cbe09))
 
-## [0.1.2](https://github.com/washkinazy/vantage/compare/v0.1.1...v0.1.2) (2026-12-30)
-
-
-### Bug Fixes
-
-* **deps:** bump windows-core from 0.58.0 to 0.62.2 ([#4](https://github.com/washkinazy/vantage/issues/4)) ([94189d9](https://github.com/washkinazy/vantage/commit/94189d920659a1be0d8e8ca3b37d21427f3b72f3))
-
-## [0.1.1](https://github.com/washkinazy/vantage/compare/v0.1.0...v0.1.1) (2026-12-30)
+## [0.1.3](https://github.com/washkinazy/rail/compare/v0.1.2...v0.1.3) (2026-12-30)
 
 
 ### Bug Fixes
 
-* **deps:** bump niri-ipc from 25.11.0 to 26.4.0 ([#3](https://github.com/washkinazy/vantage/issues/3)) ([b549baa](https://github.com/washkinazy/vantage/commit/b549baa39a4ab6daadff6566c17a6af91f68202c))
+* **deps:** bump the cargo-routine group across 1 directory with 6 updates ([#2](https://github.com/washkinazy/rail/issues/2)) ([417b402](https://github.com/washkinazy/rail/commit/417b402668febd7345d91f738b9976e61d28770b))
+
+## [0.1.2](https://github.com/washkinazy/rail/compare/v0.1.1...v0.1.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** bump windows-core from 0.58.0 to 0.62.2 ([#4](https://github.com/washkinazy/rail/issues/4)) ([94189d9](https://github.com/washkinazy/rail/commit/94189d920659a1be0d8e8ca3b37d21427f3b72f3))
+
+## [0.1.1](https://github.com/washkinazy/rail/compare/v0.1.0...v0.1.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** bump niri-ipc from 25.11.0 to 26.4.0 ([#3](https://github.com/washkinazy/rail/issues/3)) ([b549baa](https://github.com/washkinazy/rail/commit/b549baa39a4ab6daadff6566c17a6af91f68202c))
 
 ## [0.1.0]
 

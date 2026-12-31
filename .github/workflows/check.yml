@@ -82,7 +82,7 @@ jobs:
       matrix:
         fedora: ['45', rawhide]
     env:
-      VANTAGE_FEDORA: ${{ matrix.fedora }}
+      RAIL_FEDORA: ${{ matrix.fedora }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,20 +95,20 @@ jobs:
       - name: Test local installation and removal
         run: |
           install_dir=$(mktemp -d target/install.XXXXXX)
-          export VANTAGE_BIN_DIR="$PWD/$install_dir"
+          export RAIL_BIN_DIR="$PWD/$install_dir"
           just install
-          test "$(just _container "/workspace/$install_dir/vantage" --version)" = "vantage $(cat VERSION)"
+          test "$(just _container "/workspace/$install_dir/rail" --version)" = "rail $(cat VERSION)"
           just uninstall
-          test ! -e "$VANTAGE_BIN_DIR/vantage"
+          test ! -e "$RAIL_BIN_DIR/rail"
       - name: Check package version
         run: just _container python3 scripts/check-version.py
       - name: Build and test RPM from this checkout
         run: |
           version=$(cat VERSION)
-          topdir="target/podman/$VANTAGE_FEDORA/build/rpmbuild"
+          topdir="target/podman/$RAIL_FEDORA/build/rpmbuild"
           mkdir -p "$topdir/SOURCES"
-          git archive --format=tar.gz --prefix="vantage-$version/" HEAD > "$topdir/SOURCES/vantage-$version.tar.gz"
-          just _container env -u CARGO_TARGET_DIR CARGO_NET_OFFLINE=true rpmbuild -ba --define "_topdir /build/rpmbuild" packaging/vantage.spec
+          git archive --format=tar.gz --prefix="rail-$version/" HEAD > "$topdir/SOURCES/rail-$version.tar.gz"
+          just _container env -u CARGO_TARGET_DIR CARGO_NET_OFFLINE=true rpmbuild -ba --define "_topdir /build/rpmbuild" packaging/rail.spec
   release-config:
     needs: classify
     if: needs.classify.outputs.markdown != 'true'

@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("vantage: {error:#}");
+            eprintln!("rail: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -45,14 +45,14 @@ fn run() -> Result<()> {
         [] => {}
         [arg] if arg == "daemon" => {}
         [arg] if arg == "--help" || arg == "-h" => {
-            println!("Usage: vantage [daemon]\nRuns the Vantage panel until stopped.");
+            println!("Usage: rail [daemon]\nRuns the Rail panel until stopped.");
             return Ok(());
         }
         [arg] if arg == "--version" || arg == "-V" => {
-            println!("vantage {}", env!("CARGO_PKG_VERSION"));
+            println!("rail {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        _ => bail!("usage: vantage [daemon]"),
+        _ => bail!("usage: rail [daemon]"),
     }
     let _instance = claim()?;
     panel::run()
@@ -64,7 +64,7 @@ fn claim() -> Result<File> {
     let metadata = runtime.metadata()?;
     ensure!(
         runtime.is_absolute() && metadata.is_dir() && metadata.mode() & 0o077 == 0,
-        "Vantage needs a private XDG_RUNTIME_DIR"
+        "Rail needs a private XDG_RUNTIME_DIR"
     );
     let display = env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
     let mut hash = DefaultHasher::new();
@@ -74,8 +74,8 @@ fn claim() -> Result<File> {
         .write(true)
         .truncate(false)
         .mode(0o600)
-        .open(runtime.join(format!("vantage-{:016x}.lock", hash.finish())))?;
+        .open(runtime.join(format!("rail-{:016x}.lock", hash.finish())))?;
     lock.try_lock()
-        .context("another Vantage instance is using this display")?;
+        .context("another Rail instance is using this display")?;
     Ok(lock)
 }

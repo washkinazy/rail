@@ -22,7 +22,7 @@ use crate::{
 };
 
 const BAR_HEIGHT: i32 = 34;
-const NAME: &str = "vantage";
+const NAME: &str = "rail";
 
 #[derive(Default)]
 struct State {
@@ -75,7 +75,7 @@ pub fn run() -> Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()
-        .context("start the Vantage workers")?;
+        .context("start the Rail workers")?;
 
     let (send, mut inbox) = mpsc::channel(32);
     runtime.spawn(backend::workspace_events(send.clone()));
@@ -88,7 +88,7 @@ pub fn run() -> Result<()> {
     runtime.spawn(async move {
         while let Some(id) = focuses.recv().await {
             if let Err(error) = backend::focus(id).await {
-                eprintln!("vantage: focus workspace. {error:#}");
+                eprintln!("rail: focus workspace. {error:#}");
             }
         }
     });
@@ -102,7 +102,7 @@ pub fn run() -> Result<()> {
                         return;
                     }
                 }
-                Err(error) => eprintln!("vantage: adjust audio. {error:#}"),
+                Err(error) => eprintln!("rail: adjust audio. {error:#}"),
             }
         }
     });
@@ -151,7 +151,7 @@ fn install_css(display: &gdk::Display) {
     let css = gtk::CssProvider::new();
     // Keep controls compact within the panel while inheriting the GTK theme.
     css.load_from_data(
-        ".vantage-panel button {
+        ".rail-panel button {
              min-width: 0;
              min-height: 0;
              padding: 3px 5px;
@@ -383,7 +383,7 @@ impl Panel {
                             let _permit = permit;
                             if let Err(error) = tray::activate_entry(&connection, parent, id).await
                             {
-                                eprintln!("vantage: activate tray menu entry. {error:#}");
+                                eprintln!("rail: activate tray menu entry. {error:#}");
                             }
                         });
                     }
@@ -440,7 +440,7 @@ impl Panel {
 impl Bar {
     fn new(panel: &Rc<Panel>, monitor: gdk::Monitor) -> Self {
         let window = gtk::Window::builder()
-            .title("Vantage")
+            .title("Rail")
             .decorated(false)
             .default_height(BAR_HEIGHT)
             .build();
@@ -503,7 +503,7 @@ impl Bar {
             .margin_start(9)
             .margin_end(9)
             .build();
-        layout.add_css_class("vantage-panel");
+        layout.add_css_class("rail-panel");
         window.set_child(Some(&layout));
 
         let bar = Self {
@@ -741,7 +741,7 @@ fn launch_button(label: &str, target: Launch) -> gtk::Button {
     let button = flat_button(label);
     button.connect_clicked(move |_| {
         if let Err(error) = target.run() {
-            eprintln!("vantage: open {target:?}. {error}");
+            eprintln!("rail: open {target:?}. {error}");
         }
     });
     button
@@ -779,11 +779,11 @@ async fn report<T>(task: tokio::task::JoinHandle<Result<T>>) -> Option<T> {
     match task.await {
         Ok(Ok(value)) => Some(value),
         Ok(Err(error)) => {
-            eprintln!("vantage: tray operation. {error:#}");
+            eprintln!("rail: tray operation. {error:#}");
             None
         }
         Err(error) => {
-            eprintln!("vantage: tray worker. {error}");
+            eprintln!("rail: tray worker. {error}");
             None
         }
     }

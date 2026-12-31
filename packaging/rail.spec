@@ -1,14 +1,14 @@
 %global debug_package %{nil}
 
-Name:           vantage
+Name:           rail
 # x-release-please-start-version
 Version:        0.3.0
 # x-release-please-end
 Release:        1%{?dist}
 Summary:        Wayland status panel for Niri
 License:        MIT
-URL:            https://github.com/washkinazy/vantage
-Source0:        https://github.com/washkinazy/vantage/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+URL:            https://github.com/washkinazy/rail
+Source0:        https://github.com/washkinazy/rail/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
 BuildRequires:  rust >= 1.89
 BuildRequires:  cargo
@@ -24,9 +24,11 @@ Requires:       NetworkManager
 Suggests:       btop
 Suggests:       kitty
 Suggests:       pavucontrol-qt
+Provides:       vantage = %{version}-%{release}
+Obsoletes:      vantage < %{version}-%{release}
 
 %description
-Vantage is a GTK 4 status panel for Niri with workspace, audio, privacy,
+Rail is a GTK 4 status panel for Niri with workspace, audio, privacy,
 network and tray controls.
 
 %prep
