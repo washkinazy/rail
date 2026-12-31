@@ -721,7 +721,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated D-Bus session"]
     async fn notifier_changes_refresh_before_the_next_poll() -> Result<()> {
-        const NAME: &str = "org.example.VantageTrayFixture";
+        const NAME: &str = "org.example.RailTrayFixture";
         let (send, mut receive) = tokio::sync::mpsc::channel(8);
         let events = tokio::spawn(events(send));
         let fixture = zbus::connection::Builder::session()

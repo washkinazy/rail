@@ -1,4 +1,4 @@
-# Vantage TODO
+# Rail TODO
 
 - Add a user configuration file.
 - Add themes, styling options, and colors.

@@ -1,7 +1,7 @@
 # Releases and COPR
 
 Release Please updates `VERSION`, Cargo metadata, the release manifest, and
-`packaging/vantage.spec`. Once the generated release PR merges, Actions queues
+`packaging/rail.spec`. Once the generated release PR merges, Actions queues
 its `vX.Y.Z` tag for an SCM build in `washkinazy/vShell`. COPR builds from the
 tag using rpkg. Networking is requested for that build to fetch locked crates.
 
