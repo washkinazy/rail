@@ -84,7 +84,7 @@ jobs:
     container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
     steps:
       - name: Install build tools and native libraries
-        run: dnf install -y git rust cargo rustfmt clippy gcc just python3 pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel wayland-devel libxkbcommon-devel pam-devel rpm-build tar gzip
+        run: dnf install -y git rust cargo rustfmt clippy gcc just python3 pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel wayland-devel libxkbcommon-devel pam-devel dbus-daemon rpm-build tar gzip
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -94,6 +94,7 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
           cargo test --workspace --locked --offline
+          dbus-run-session -- cargo test --workspace --locked --offline tray::tests::notifier_changes_refresh_before_the_next_poll -- --exact --ignored
           cargo build --workspace --locked --offline
           cargo doc --workspace --no-deps --locked --offline
       - name: Test local installation and removal

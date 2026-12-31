@@ -2,18 +2,25 @@ use std::{
     collections::{BTreeSet, HashMap},
     env,
     fs::File,
+    future::poll_fn,
     io::{Cursor, Read},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
-use tokio::sync::mpsc::Sender;
+use tokio::{
+    sync::{Notify, mpsc::Sender, watch},
+    task::JoinSet,
+    time::Instant,
+};
 use zbus::{
-    Connection, OwnedVariant, Proxy,
+    Connection, MatchRule, MessageStream, OwnedVariant, Proxy,
+    export::futures_core::Stream,
     fdo::{DBusProxy, RequestNameFlags},
-    message::Header,
+    message::{Header, Type},
     names::BusName,
     object_server::SignalEmitter,
 };
@@ -188,6 +195,19 @@ pub async fn events(tx: Sender<Message>) {
                     .build()
                     .await?;
                 let dbus = DBusProxy::new(&connection).await?;
+                let mut signal_tasks = JoinSet::new();
+                let wake = Arc::new(Notify::new());
+                let (registered, registered_rx) = watch::channel(Vec::new());
+                let item_signals = MatchRule::builder()
+                    .msg_type(Type::Signal)
+                    .interface(ITEM)
+                    .build()?;
+                if let Ok(signals) =
+                    MessageStream::for_match_rule(item_signals, &connection, None).await
+                {
+                    // Drain signals even during a scan so they cannot block method replies.
+                    signal_tasks.spawn(watch_item_signals(signals, registered_rx, wake.clone()));
+                }
                 let my_name = connection.unique_name().context("get notifier host name")?;
                 let mut last_owner = None;
                 let mut icons = ThemeIcons::default();
@@ -212,20 +232,32 @@ pub async fn events(tx: Sender<Message>) {
                     let identifiers: Vec<String> = watcher
                         .get_property("RegisteredStatusNotifierItems")
                         .await?;
-                    let mut items = Vec::new();
+                    let mut candidates = Vec::new();
+                    let mut sources = Vec::new();
                     let mut absent = Vec::new();
                     for identifier in identifiers.into_iter().take(48) {
                         let Some(id) = ItemId::parse(&identifier) else {
                             continue;
                         };
-                        if own_watcher
-                            && !dbus
-                                .name_has_owner(BusName::try_from(id.name.as_str())?)
-                                .await?
+                        let owner = match dbus
+                            .get_name_owner(BusName::try_from(id.name.as_str())?)
+                            .await
                         {
-                            absent.push(identifier);
-                            continue;
-                        }
+                            Ok(owner) => owner,
+                            Err(zbus::fdo::Error::NameHasNoOwner(_)) => {
+                                if own_watcher {
+                                    absent.push(identifier);
+                                }
+                                continue;
+                            }
+                            Err(error) => return Err(error.into()),
+                        };
+                        sources.push((owner.as_str().to_owned(), id.path.clone()));
+                        candidates.push(id);
+                    }
+                    registered.send_replace(sources);
+                    let mut items = Vec::new();
+                    for id in candidates {
                         if let Ok(Some(item)) = read_item(&connection, id, &mut icons).await {
                             items.push(item);
                         }
@@ -254,7 +286,13 @@ pub async fn events(tx: Sender<Message>) {
                         items,
                     })))
                     .await?;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    // Coalesce bursts (e.g. a new icon and title for the same change).
+                    // Keep the periodic scan for silent items and watcher changes.
+                    let earliest = Instant::now() + Duration::from_millis(30);
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        _ = wake.notified() => tokio::time::sleep_until(earliest).await,
+                    }
                 }
             }
             .await;
@@ -263,6 +301,31 @@ pub async fn events(tx: Sender<Message>) {
             }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn watch_item_signals(
+    mut signals: MessageStream,
+    registered: watch::Receiver<Vec<(String, String)>>,
+    wake: Arc<Notify>,
+) {
+    while let Some(Ok(signal)) = poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await {
+        let header = signal.header();
+        let (Some(owner), Some(path), Some(member)) =
+            (header.sender(), header.path(), header.member())
+        else {
+            continue;
+        };
+        if matches!(
+            member.as_str(),
+            "NewTitle" | "NewIcon" | "NewAttentionIcon" | "NewStatus" | "NewIconThemePath"
+        ) && registered
+            .borrow()
+            .iter()
+            .any(|(name, item_path)| owner.as_str() == name && path.as_str() == item_path)
+        {
+            wake.notify_one();
+        }
     }
 }
 
@@ -618,6 +681,117 @@ pub async fn activate_entry(connection: &Connection, menu: Menu, id: i32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct ExampleNotifier {
+        paused: bool,
+    }
+
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl ExampleNotifier {
+        #[zbus(property)]
+        fn title(&self) -> &str {
+            if self.paused { "Paused" } else { "Automatic" }
+        }
+
+        #[zbus(property)]
+        fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+            vec![(1, 1, vec![255, if self.paused { 255 } else { 0 }, 0, 0])]
+        }
+
+        async fn activate(
+            &mut self,
+            _x: i32,
+            _y: i32,
+            #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        ) -> zbus::fdo::Result<()> {
+            self.paused = !self.paused;
+            Self::new_title(&emitter).await?;
+            Self::new_icon(&emitter).await?;
+            Ok(())
+        }
+
+        #[zbus(signal)]
+        async fn new_title(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+        #[zbus(signal)]
+        async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated D-Bus session"]
+    async fn notifier_changes_refresh_before_the_next_poll() -> Result<()> {
+        const NAME: &str = "org.example.VantageTrayFixture";
+        let (send, mut receive) = tokio::sync::mpsc::channel(8);
+        let events = tokio::spawn(events(send));
+        let fixture = zbus::connection::Builder::session()
+            .name(NAME)
+            .serve_at("/StatusNotifierItem", ExampleNotifier::default())
+            .build()
+            .await?;
+        let watcher = Proxy::new(&fixture, WATCHER, WATCHER_PATH, WATCHER).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if watcher
+                    .call::<_, _, ()>("RegisterStatusNotifierItem", &(NAME,))
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let (connection, initial) =
+            tokio::time::timeout(Duration::from_secs(5), next_item(&mut receive, "Automatic"))
+                .await??;
+        assert_eq!(
+            &*initial.icon.as_ref().context("missing initial icon")?.rgba,
+            &[0, 0, 0, 255]
+        );
+
+        let unrelated = Connection::session().await?;
+        unrelated
+            .emit_signal(None::<&str>, "/StatusNotifierItem", ITEM, "NewIcon", &())
+            .await?;
+        fixture
+            .emit_signal(None::<&str>, "/OtherItem", ITEM, "NewTitle", &())
+            .await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), receive.recv())
+                .await
+                .is_err(),
+            "an unrelated signal refreshed the tray"
+        );
+
+        let clicked_at = Instant::now();
+        click(&connection, initial, Click::Primary).await?;
+        let (_, updated) =
+            tokio::time::timeout(Duration::from_secs(1), next_item(&mut receive, "Paused"))
+                .await??;
+        assert_eq!(
+            &*updated.icon.context("missing updated icon")?.rgba,
+            &[255, 0, 0, 255]
+        );
+        eprintln!("Tray updated {:?} after activation", clicked_at.elapsed());
+        events.abort();
+        Ok(())
+    }
+
+    async fn next_item(
+        receive: &mut tokio::sync::mpsc::Receiver<Message>,
+        expected: &str,
+    ) -> Result<(Connection, Item)> {
+        loop {
+            let message = receive.recv().await.context("tray observer stopped")?;
+            if let Message::Tray(Some(tray)) = message
+                && let Some(item) = tray.items.into_iter().find(|item| item.label == expected)
+            {
+                return Ok((tray.connection, item));
+            }
+        }
+    }
 
     #[test]
     fn accepts_service_and_explicit_item_paths() {
