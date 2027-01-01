@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
-use gtk::{gdk, glib, pango, prelude::*};
+use gtk::{gdk, gio, glib, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use niri_ipc::Workspace;
 use tokio::{
@@ -47,7 +47,19 @@ struct Panel {
     adjust_audio: mpsc::Sender<AudioAction>,
     menu_generation: Cell<u64>,
     tray_requests: Arc<Semaphore>,
-    menu: RefCell<Option<gtk::Popover>>,
+    menu: RefCell<Option<Rc<TrayMenu>>>,
+}
+
+struct TrayMenu {
+    widget: gtk::PopoverMenu,
+    actions: gio::SimpleActionGroup,
+    next_action: Cell<u64>,
+}
+
+struct TraySubmenu {
+    model: gio::Menu,
+    open: Cell<bool>,
+    loading: Cell<bool>,
 }
 
 struct Bar {
@@ -311,9 +323,9 @@ impl Panel {
             .set(self.menu_generation.get().wrapping_add(1));
         let popup = self.menu.borrow_mut().take();
         if let Some(popup) = popup {
-            popup.popdown();
-            if popup.parent().is_some() {
-                popup.unparent();
+            popup.widget.popdown();
+            if popup.widget.parent().is_some() {
+                popup.widget.unparent();
             }
         }
     }
@@ -353,140 +365,315 @@ impl Panel {
     }
 
     fn open_menu(self: &Rc<Self>, anchor: &gtk::Button, menu: tray::Menu) {
-        let popup = gtk::Popover::builder()
-            .position(gtk::PositionType::Bottom)
-            .has_arrow(true)
-            .autohide(true)
-            .build();
-        popup.set_parent(anchor);
+        let model = gio::Menu::new();
+        let widget = gtk::PopoverMenu::from_model_full(&model, gtk::PopoverMenuFlags::NESTED);
+        widget.set_position(gtk::PositionType::Bottom);
+        widget.set_has_arrow(false);
+        widget.set_autohide(true);
+        widget.set_parent(anchor);
+        if let Some(scroller) = widget.child().and_downcast::<gtk::ScrolledWindow>() {
+            scroller.set_max_content_height(320);
+        }
+        let actions = gio::SimpleActionGroup::new();
+        let unavailable = gio::SimpleAction::new("unavailable", None);
+        unavailable.set_enabled(false);
+        actions.add_action(&unavailable);
+        widget.insert_action_group("tray", Some(&actions));
         let weak = Rc::downgrade(self);
-        popup.connect_closed(move |popup| {
-            if let Some(panel) = weak.upgrade() {
-                let is_active = panel.menu.borrow().as_ref() == Some(popup);
-                if is_active {
-                    panel.menu.borrow_mut().take();
-                    panel
-                        .menu_generation
-                        .set(panel.menu_generation.get().wrapping_add(1));
+        widget.connect_closed(move |widget| {
+            let panel = weak.clone();
+            let widget = widget.clone();
+            // Leave the action group attached until GTK finishes dispatching the click.
+            glib::idle_add_local_once(move || {
+                if let Some(panel) = panel.upgrade() {
+                    let is_active = panel
+                        .menu
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|popup| popup.widget == widget);
+                    if is_active {
+                        panel.menu.borrow_mut().take();
+                        panel
+                            .menu_generation
+                            .set(panel.menu_generation.get().wrapping_add(1));
+                    }
                 }
-            }
-            if popup.parent().is_some() {
-                popup.unparent();
-            }
-        });
-        self.populate_menu(&popup, menu);
-        *self.menu.borrow_mut() = Some(popup.clone());
-        popup.popup();
-    }
-
-    fn populate_menu(self: &Rc<Self>, popup: &gtk::Popover, menu: tray::Menu) {
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = label(&menu.title);
-        title.set_hexpand(true);
-        title.set_halign(gtk::Align::Start);
-        heading.append(&title);
-        if menu.parent != 0 {
-            let back = flat_button("Back");
-            let weak = Rc::downgrade(self);
-            let parent = menu.clone();
-            back.connect_clicked(move |_| {
-                if let Some(panel) = weak.upgrade() {
-                    panel.menu_at(parent.clone(), 0);
+                if widget.parent().is_some() {
+                    widget.unparent();
                 }
             });
-            heading.append(&back);
-        }
-        let close = flat_button("Close");
-        let weak = Rc::downgrade(self);
-        close.connect_clicked(move |_| {
-            if let Some(panel) = weak.upgrade() {
-                panel.close_menu();
-            }
         });
-        heading.append(&close);
-        body.append(&heading);
-        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let popup = Rc::new(TrayMenu {
+            widget,
+            actions,
+            next_action: Cell::new(0),
+        });
+        self.populate_menu(&popup, &model, menu);
+        *self.menu.borrow_mut() = Some(popup.clone());
+        popup.widget.popup();
+    }
 
-        let entries = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    fn populate_menu(self: &Rc<Self>, popup: &Rc<TrayMenu>, model: &gio::Menu, menu: tray::Menu) {
+        let menu = Rc::new(menu);
+        let mut section = gio::Menu::new();
         for entry in &menu.entries {
-            let button = flat_button(&entry.label);
-            button.set_sensitive(entry.enabled);
-            let weak = Rc::downgrade(self);
-            let parent = menu.clone();
-            let id = entry.id;
-            let submenu = entry.submenu;
-            button.connect_clicked(move |_| {
-                let Some(panel) = weak.upgrade() else { return };
-                if submenu {
-                    panel.menu_at(parent.clone(), id);
-                } else {
-                    let connection = panel
-                        .state
-                        .borrow()
-                        .tray
-                        .as_ref()
-                        .map(|tray| tray.connection.clone());
+            let tray::Entry::Item(entry) = entry else {
+                if section.n_items() > 0 {
+                    model.append_section(None, &section);
+                    section = gio::Menu::new();
+                }
+                continue;
+            };
+            if popup.actions.list_actions().len() > 512 {
+                break;
+            }
+            let index = popup.next_action.get();
+            popup.next_action.set(index + 1);
+            let name = format!("entry{index}");
+            let detailed_name = format!("tray.{name}");
+            let label = entry.label.replace('_', "__");
+            let item = if entry.submenu {
+                self.submenu_item(popup, &menu, entry, &label, &name, &detailed_name)
+            } else {
+                self.menu_action(popup, &menu, entry, &label, &name, &detailed_name)
+            };
+            section.append_item(&item);
+        }
+        if section.n_items() > 0 {
+            model.append_section(None, &section);
+        }
+    }
+
+    fn menu_action(
+        self: &Rc<Self>,
+        popup: &Rc<TrayMenu>,
+        menu: &Rc<tray::Menu>,
+        entry: &tray::MenuItem,
+        label: &str,
+        name: &str,
+        detailed_name: &str,
+    ) -> gio::MenuItem {
+        let item = gio::MenuItem::new(Some(label), Some(detailed_name));
+        let action = match entry.toggle {
+            Some(tray::Toggle::Checkmark(checked)) => {
+                gio::SimpleAction::new_stateful(name, None, &checked.to_variant())
+            }
+            Some(tray::Toggle::Radio(checked)) => {
+                let state = if checked { "selected" } else { "unselected" };
+                item.set_action_and_target_value(
+                    Some(detailed_name),
+                    Some(&"selected".to_variant()),
+                );
+                gio::SimpleAction::new_stateful(
+                    name,
+                    Some(glib::VariantTy::STRING),
+                    &state.to_variant(),
+                )
+            }
+            None => gio::SimpleAction::new(name, None),
+        };
+        action.set_enabled(entry.enabled);
+        let panel = Rc::downgrade(self);
+        let popup_weak = Rc::downgrade(popup);
+        let menu = menu.clone();
+        let id = entry.id;
+        action.connect_activate(move |_, _| {
+            let Some(panel) = panel.upgrade() else {
+                return;
+            };
+            // GTK may dismiss the popover before it dispatches a plain action.
+            panel.activate_menu_entry(&menu, id);
+            let panel = Rc::downgrade(&panel);
+            let popup = popup_weak.clone();
+            glib::idle_add_local_once(move || {
+                if let (Some(panel), Some(popup)) = (panel.upgrade(), popup.upgrade())
+                    && panel.menu_is_open(&popup)
+                {
                     panel.close_menu();
-                    if let Some(connection) = connection
-                        && let Ok(permit) = panel.tray_requests.clone().try_acquire_owned()
-                    {
-                        let parent = parent.clone();
-                        panel.runtime.spawn(async move {
-                            let _permit = permit;
-                            if let Err(error) = tray::activate_entry(&connection, parent, id).await
-                            {
-                                eprintln!("rail: activate tray menu entry. {error:#}");
-                            }
-                        });
+                }
+            });
+        });
+        popup.actions.add_action(&action);
+        item
+    }
+
+    fn submenu_item(
+        self: &Rc<Self>,
+        popup: &Rc<TrayMenu>,
+        menu: &Rc<tray::Menu>,
+        entry: &tray::MenuItem,
+        label: &str,
+        name: &str,
+        detailed_name: &str,
+    ) -> gio::MenuItem {
+        let submenu = Rc::new(TraySubmenu {
+            model: gio::Menu::new(),
+            open: Cell::new(false),
+            loading: Cell::new(false),
+        });
+        submenu
+            .model
+            .append(Some("Loading…"), Some("tray.unavailable"));
+        let item = gio::MenuItem::new_submenu(Some(label), &submenu.model);
+        if !entry.enabled || entry.id == menu.parent || entry.id == 0 {
+            item.set_action_and_target_value(Some("tray.unavailable"), None);
+            return item;
+        }
+        item.set_attribute_value("submenu-action", Some(&detailed_name.to_variant()));
+        let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
+        let panel = Rc::downgrade(self);
+        let popup_weak = Rc::downgrade(popup);
+        let menu = menu.clone();
+        let id = entry.id;
+        action.connect_change_state(move |action, value| {
+            let Some(open) = value.and_then(|value| value.get::<bool>()) else {
+                return;
+            };
+            submenu.open.set(open);
+            if !open {
+                action.set_state(&false.to_variant());
+                return;
+            }
+            let action = action.downgrade();
+            let submenu = submenu.clone();
+            let (panel, popup, menu) = (panel.clone(), popup_weak.clone(), menu.clone());
+            glib::idle_add_local_once(move || {
+                let (Some(panel), Some(popup), Some(action)) =
+                    (panel.upgrade(), popup.upgrade(), action.upgrade())
+                else {
+                    return;
+                };
+                if submenu.open.get() && panel.menu_is_open(&popup) {
+                    action.set_state(&true.to_variant());
+                    if !submenu.loading.get() {
+                        panel.load_submenu(&popup, submenu, action.downgrade(), &menu, id);
                     }
                 }
             });
-            entries.append(&button);
-        }
-
-        let scroller = gtk::ScrolledWindow::builder()
-            .child(&entries)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .max_content_height(320)
-            .propagate_natural_height(true)
-            .build();
-        body.set_size_request(270, -1);
-        body.append(&scroller);
-        popup.set_child(Some(&body));
+        });
+        popup.actions.add_action(&action);
+        item
     }
 
-    fn menu_at(self: &Rc<Self>, menu: tray::Menu, id: i32) {
-        let Ok(permit) = self.tray_requests.clone().try_acquire_owned() else {
-            return;
-        };
-        let Some(connection) = self
-            .state
+    fn menu_is_open(&self, popup: &Rc<TrayMenu>) -> bool {
+        self.menu
+            .borrow()
+            .as_ref()
+            .is_some_and(|active| Rc::ptr_eq(active, popup))
+    }
+
+    fn menu_connection(&self) -> Option<zbus::Connection> {
+        self.state
             .borrow()
             .tray
             .as_ref()
             .map(|tray| tray.connection.clone())
-        else {
+    }
+
+    fn activate_menu_entry(&self, menu: &tray::Menu, id: i32) {
+        if let (Some(connection), Ok(permit)) = (
+            self.menu_connection(),
+            self.tray_requests.clone().try_acquire_owned(),
+        ) {
+            let menu = menu.clone();
+            self.runtime.spawn(async move {
+                let _permit = permit;
+                if let Err(error) = tray::activate_entry(&connection, menu, id).await {
+                    eprintln!("rail: activate tray menu entry. {error:#}");
+                }
+            });
+        }
+    }
+
+    fn load_submenu(
+        self: &Rc<Self>,
+        popup: &Rc<TrayMenu>,
+        submenu: Rc<TraySubmenu>,
+        action: glib::WeakRef<gio::SimpleAction>,
+        menu: &tray::Menu,
+        id: i32,
+    ) {
+        let (Some(connection), Ok(permit)) = (
+            self.menu_connection(),
+            self.tray_requests.clone().try_acquire_owned(),
+        ) else {
+            submenu.show_unavailable(&popup.actions);
             return;
         };
-        let generation = self.menu_generation.get().wrapping_add(1);
-        self.menu_generation.set(generation);
+        submenu.loading.set(true);
+        submenu.clear(&popup.actions);
+        submenu
+            .model
+            .append(Some("Loading…"), Some("tray.unavailable"));
+        let item = menu.item.clone();
+        let path = menu.path.clone();
         let worker = self.runtime.spawn(async move {
             let _permit = permit;
-            tray::menu_at(&connection, menu.item, menu.path, menu.title, id).await
+            tray::menu_at(&connection, item, path, id).await
         });
-        let weak = Rc::downgrade(self);
+        let panel = Rc::downgrade(self);
+        let popup = Rc::downgrade(popup);
         glib::MainContext::default().spawn_local(async move {
             let result = report(worker).await;
-            if let (Some(panel), Some(menu)) = (weak.upgrade(), result)
-                && panel.menu_generation.get() == generation
+            let (Some(panel), Some(popup), Some(action)) =
+                (panel.upgrade(), popup.upgrade(), action.upgrade())
+            else {
+                return;
+            };
+            submenu.loading.set(false);
+            if !panel.menu_is_open(&popup)
+                || popup
+                    .actions
+                    .lookup_action(action.name().as_str())
+                    .is_none()
             {
-                let popup = panel.menu.borrow().clone();
-                if let Some(popup) = popup {
-                    panel.populate_menu(&popup, menu);
-                }
+                return;
+            }
+            let Some(menu) = result else {
+                submenu.show_unavailable(&popup.actions);
+                return;
+            };
+            submenu.model.remove_all();
+            panel.populate_menu(&popup, &submenu.model, menu);
+            if submenu.model.n_items() == 0 {
+                submenu.append_unavailable();
             }
         });
+    }
+}
+
+impl TraySubmenu {
+    fn clear(&self, actions: &gio::SimpleActionGroup) {
+        Self::remove_actions(self.model.upcast_ref(), actions);
+        self.model.remove_all();
+    }
+
+    fn show_unavailable(&self, actions: &gio::SimpleActionGroup) {
+        self.clear(actions);
+        self.append_unavailable();
+    }
+
+    fn append_unavailable(&self) {
+        self.model
+            .append(Some("No actions available"), Some("tray.unavailable"));
+    }
+
+    fn remove_actions(model: &gio::MenuModel, actions: &gio::SimpleActionGroup) {
+        for index in 0..model.n_items() {
+            for attribute in ["action", "submenu-action"] {
+                if let Some(value) = model.item_attribute_value(index, attribute, None)
+                    && let Some(name) = value.str().and_then(|name| name.strip_prefix("tray."))
+                    && name != "unavailable"
+                {
+                    actions.remove_action(name);
+                }
+            }
+            for link in ["section", "submenu"] {
+                if let Some(child) = model.item_link(index, link) {
+                    Self::remove_actions(&child, actions);
+                }
+            }
+        }
     }
 }
 
