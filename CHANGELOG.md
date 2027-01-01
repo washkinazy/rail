@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/washkinazy/rail/compare/v0.7.0...v0.8.0) (2027-01-01)
+
+
+### Features
+
+* customize module actions and status icons ([#29](https://github.com/washkinazy/rail/issues/29)) ([bb5c9a9](https://github.com/washkinazy/rail/commit/bb5c9a94dd37f96f4c81d53787cee32173e65bb6))
+
 ## [0.7.0](https://github.com/washkinazy/rail/compare/v0.6.0...v0.7.0) (2027-01-01)
 
 
