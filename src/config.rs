@@ -18,6 +18,21 @@ pub struct Config {
     pub layout: Layout,
     pub clock_format: String,
     pub workspaces: WorkspaceLabels,
+    pub separator: Option<String>,
+    icons: bool,
+    modules: HashMap<Module, ModuleOptions>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ModuleOptions {
+    icons: Option<bool>,
+    on_click: Option<ClickAction>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClickAction {
+    Command(Vec<String>),
+    Disabled,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,6 +95,9 @@ impl Default for Config {
             },
             clock_format: DEFAULT_CLOCK_FORMAT.into(),
             workspaces: WorkspaceLabels::default(),
+            separator: None,
+            icons: false,
+            modules: HashMap::new(),
         }
     }
 }
@@ -127,10 +145,26 @@ impl Config {
                 "layout" => config.layout = Layout::parse(node)?,
                 "clock" => config.clock_format = parse_clock(node)?,
                 "workspaces" => config.workspaces = WorkspaceLabels::parse(node)?,
-                _ => bail!("unknown config block `{name}`"),
+                "separator" => config.separator = Some(string_argument(node)?.into()),
+                "icons" => config.icons = bool_argument(node)?,
+                "modules" => config.modules = parse_modules(node)?,
+                _ => bail!("unknown config setting `{name}`"),
             }
         }
         Ok(config)
+    }
+
+    pub fn icons_for(&self, module: Module) -> bool {
+        module.has_options()
+            && self
+                .modules
+                .get(&module)
+                .and_then(|options| options.icons)
+                .unwrap_or(self.icons)
+    }
+
+    pub fn on_click(&self, module: Module) -> Option<&ClickAction> {
+        self.modules.get(&module)?.on_click.as_ref()
     }
 }
 
@@ -197,6 +231,58 @@ impl Module {
             _ => bail!("unknown module `{name}`"),
         })
     }
+
+    fn has_options(self) -> bool {
+        matches!(
+            self,
+            Self::Sysinfo | Self::Volume | Self::Network | Self::Bluetooth | Self::Session
+        )
+    }
+}
+
+fn parse_modules(node: &KdlNode) -> Result<HashMap<Module, ModuleOptions>> {
+    let mut modules = HashMap::new();
+    let mut seen = HashSet::new();
+    for module_node in block(node)? {
+        let name = unique(module_node, &mut seen)?;
+        let module = Module::parse(name)?;
+        ensure!(module.has_options(), "module `{name}` has no settings");
+        modules.insert(module, ModuleOptions::parse(module_node)?);
+    }
+    Ok(modules)
+}
+
+impl ModuleOptions {
+    fn parse(node: &KdlNode) -> Result<Self> {
+        let mut options = Self::default();
+        let mut seen = HashSet::new();
+        for setting in block(node)? {
+            let name = unique(setting, &mut seen)?;
+            match name {
+                "icons" => options.icons = Some(bool_argument(setting)?),
+                "on-click" => options.on_click = Some(parse_click_action(setting)?),
+                _ => bail!("unknown module setting `{name}`"),
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn parse_click_action(node: &KdlNode) -> Result<ClickAction> {
+    let entries = arguments(node)?;
+    if matches!(entries, [entry] if entry.value().is_null()) {
+        return Ok(ClickAction::Disabled);
+    }
+    let args = entries
+        .iter()
+        .map(|entry| string(entry, node).map(str::to_owned))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        args.first()
+            .is_some_and(|program| !program.trim().is_empty()),
+        "`on-click` requires a nonblank executable or #null"
+    );
+    Ok(ClickAction::Command(args))
 }
 
 impl WorkspaceLabels {
@@ -319,6 +405,17 @@ fn string_argument(node: &KdlNode) -> Result<&str> {
     string(entry, node)
 }
 
+fn bool_argument(node: &KdlNode) -> Result<bool> {
+    let name = node.name().value();
+    let [entry] = arguments(node)? else {
+        bail!("`{name}` requires one boolean (#true or #false)");
+    };
+    entry
+        .value()
+        .as_bool()
+        .with_context(|| format!("`{name}` requires one boolean (#true or #false)"))
+}
+
 fn string<'a>(entry: &'a KdlEntry, node: &KdlNode) -> Result<&'a str> {
     let name = node.name().value();
     let value = entry
@@ -331,7 +428,7 @@ fn string<'a>(entry: &'a KdlEntry, node: &KdlNode) -> Result<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Entry, Module};
+    use super::{ClickAction, Config, Entry, Module};
 
     #[test]
     fn example_matches_built_in_defaults() {
@@ -339,6 +436,56 @@ mod tests {
         assert_eq!(example, Config::default());
         assert_eq!(example.workspaces.label(1, None, true), "1");
         assert_eq!(example.workspaces.label(1, Some("Web"), true), "Web");
+        assert!(!example.icons_for(Module::Session));
+        assert_eq!(example.on_click(Module::Session), None);
+        assert_eq!(example.separator, None);
+    }
+
+    #[test]
+    fn sets_reusable_separator_and_module_overrides() {
+        let config = Config::parse(
+            r#"
+                separator " │ "
+                icons #true
+                layout { right { separator; text "<literal>"; separator; module "session"; }; }
+                modules {
+                    session { on-click "~/bin/my menu" "an argument" ""; }
+                    network { icons #false; on-click #null; }
+                }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(config.separator.as_deref(), Some(" │ "));
+        assert_eq!(
+            config.layout.right,
+            vec![
+                Entry::Separator,
+                Entry::Text("<literal>".into()),
+                Entry::Separator,
+                Entry::Module(Module::Session),
+            ]
+        );
+        assert!(config.icons_for(Module::Session));
+        assert!(!config.icons_for(Module::Network));
+        assert!(!config.icons_for(Module::Workspaces));
+        assert_eq!(
+            config.on_click(Module::Session),
+            Some(&ClickAction::Command(vec![
+                "~/bin/my menu".into(),
+                "an argument".into(),
+                String::new(),
+            ]))
+        );
+        assert_eq!(
+            config.on_click(Module::Network),
+            Some(&ClickAction::Disabled)
+        );
+        assert_eq!(config.on_click(Module::Volume), None);
+
+        let individual = Config::parse("modules { bluetooth { icons #true; }; }").unwrap();
+        assert!(individual.icons_for(Module::Bluetooth));
+        assert!(!individual.icons_for(Module::Volume));
     }
 
     #[test]
@@ -405,6 +552,19 @@ mod tests {
             (
                 r#"workspaces { label 2 "A"; label 2 "B"; }"#,
                 "duplicate label",
+            ),
+            ("icons 1", "requires one boolean"),
+            ("separator \"|\"\nseparator \"·\"", "duplicate `separator`"),
+            ("modules { clock { icons #true; }; }", "has no settings"),
+            ("modules { session {}; session {}; }", "duplicate `session`"),
+            ("modules { session { on-click; }; }", "nonblank executable"),
+            (
+                r#"modules { session { on-click " "; }; }"#,
+                "nonblank executable",
+            ),
+            (
+                r#"modules { session { on-click "cmd" #null; }; }"#,
+                "expected a string",
             ),
         ] {
             let error = Config::parse(text).unwrap_err();

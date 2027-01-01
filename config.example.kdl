@@ -1,4 +1,9 @@
 // Copy to ~/.config/rail/config.kdl and restart Rail to apply changes.
+// Set one string to use for every bare separator entry.
+// separator "│"
+// Enable bundled icons for all supported modules.
+// icons #true
+
 layout {
     left {
         module "workspaces"
@@ -18,6 +23,17 @@ layout {
         module "session"
     }
 }
+
+// Set icons individually or give the module a left-click command.
+// The executable and each argument are separate strings.
+// modules {
+//     sysinfo { icons #true; }
+//     volume { on-click "pavucontrol-qt"; }
+//     network { on-click "nm-connection-editor"; }
+//     bluetooth { on-click "blueman-manager"; }
+//     session { on-click "~/.local/bin/session-menu"; }
+// }
+// Use on-click #null to disable a built-in command.
 
 clock {
     format "%a %d %b  %H:%M"

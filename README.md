@@ -98,6 +98,54 @@ workspaces {
   an individual workspace's label on each output. Set `active-circle` and
   `inactive-circle` to choose different glyphs for the `circles` style.
 
+### Reusable separators
+
+Define `separator "│"` at the top level. Every `separator` entry in the layout
+then displays that string. Without a top-level definition, `separator` draws a
+GTK vertical divider. Use `text "|"` for a one-off literal anywhere in a section.
+
+### Click actions and icons
+
+```kdl
+separator "│"
+icons #true
+
+modules {
+    sysinfo { on-click "kitty" "-e" "btop"; }
+    volume { on-click "pavucontrol-qt"; }
+    network { on-click "nm-connection-editor"; }
+    bluetooth { on-click "blueman-manager"; }
+    session { on-click "~/.local/bin/session-menu"; }
+}
+```
+
+Each `on-click` starts an executable on primary click. Write the executable and
+each argument as a separate quoted string. Rail passes the arguments directly
+and expands a leading `~/` in the executable path. Choose a program installed
+on your system. Set `on-click #null` to disable the action. Volume scrolling and
+right-click mute work independently of the primary click action.
+
+| Module | Default primary click | Built-in icons |
+| --- | --- | --- |
+| `sysinfo` | Open btop in Kitty from CPU or RAM | CPU and RAM |
+| `volume` | Open `pavucontrol-qt` | Speaker and muted speaker |
+| `network` | None | Ethernet, Wi-Fi, generic network, and offline |
+| `bluetooth` | None | Bluetooth and Bluetooth off |
+| `session` | Run `~/.local/bin/session-menu` | Power button |
+
+`icons #true` enables Rail's bundled icons for these modules. CPU, RAM, and
+volume keep their percentage values. Wi-Fi shows signal strength when it is
+available, and Bluetooth shows the connected device count when nonzero. Put
+`icons #false` inside a module's block to keep its text, or use `icons #true`
+inside a block to enable just that module's icons. Existing configs default to
+text. The icons follow the GTK theme and are built into the executable.
+
+### Bluetooth
+
+Add `module "bluetooth"` to a layout section to show adapter and connection
+status. Rail reads BlueZ and shows connected device names in a tooltip. Set a
+Bluetooth `on-click` command to open your preferred settings app.
+
 ## Local installation
 
 `just install` builds the release in Podman and installs `~/.local/bin/rail` and
