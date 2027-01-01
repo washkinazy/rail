@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/washkinazy/rail/compare/v0.8.2...v0.8.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* use native GTK tray context menus ([#36](https://github.com/washkinazy/rail/issues/36)) ([47626ac](https://github.com/washkinazy/rail/commit/47626ace043ad902bf2bca2b3954e8e92bb35e54))
+
 ## [0.8.2](https://github.com/washkinazy/rail/compare/v0.8.1...v0.8.2) (2027-01-01)
 
 
