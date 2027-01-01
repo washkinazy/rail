@@ -6,11 +6,43 @@ build_dir := cache_dir + "/build"
 
 build: (_container "cargo" "build" "--release" "--locked")
 
+debug: (_container "cargo" "build" "--locked")
+
+run *args: debug
+    exec "./{{build_dir}}/debug/rail" "$@"
+
 install: build
-    install -Dm755 "{{build_dir}}/release/rail" "${RAIL_BIN_DIR:-$HOME/.local/bin}/rail"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin_dir=${RAIL_BIN_DIR:-$HOME/.local/bin}
+    unit_dir=${RAIL_UNIT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}
+    install -d -- "$bin_dir" "$unit_dir"
+    binary=$(mktemp -- "$bin_dir/.rail.XXXXXX")
+    service=
+    trap 'rm -f -- "$binary" "$service"' EXIT
+    service=$(mktemp -- "$unit_dir/.rail.service.XXXXXX")
+    install -m755 -- "{{build_dir}}/release/rail" "$binary"
+    unit=$(<packaging/rail.service)
+    if [[ "$bin_dir" != "$HOME/.local/bin" ]]; then
+        # Pass custom paths as an argument so systemd accepts unusual filenames.
+        IFS= read -r -d '' absolute_bin_dir < <(realpath -z -- "$bin_dir")
+        executable=$absolute_bin_dir/rail
+        executable=${executable//\\/\\\\}
+        executable=${executable//\"/\\\"}
+        executable=${executable//%/%%}
+        executable=${executable//$'\n'/\\n}
+        executable=${executable//$'\r'/\\r}
+        exec_line="ExecStart=:/usr/bin/sh -c 'exec \"\$@\"' rail \"$executable\" daemon"
+        unit=${unit/ExecStart=%h\/.local\/bin\/rail daemon/"$exec_line"}
+    fi
+    printf '%s\n' "$unit" > "$service"
+    chmod -- 644 "$service"
+    mv -fT -- "$binary" "$bin_dir/rail"
+    mv -fT -- "$service" "$unit_dir/rail.service"
 
 uninstall:
-    rm -f -- "${RAIL_BIN_DIR:-$HOME/.local/bin}/rail"
+    rm -f -- "${RAIL_BIN_DIR:-$HOME/.local/bin}/rail" \
+        "${RAIL_UNIT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}/rail.service"
 
 test:
     just _container cargo test --workspace --locked

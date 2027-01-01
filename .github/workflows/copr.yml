@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - name: Install build submission tools
-        run: dnf install -y git copr-cli rpm-build python3
+        run: dnf install -y git copr-cli rpm-build systemd-rpm-macros python3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}

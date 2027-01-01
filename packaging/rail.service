@@ -1,0 +1,12 @@
+[Unit]
+Description=Rail Wayland status panel
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/rail daemon
+Restart=on-failure
+RestartSec=3s
+Slice=session.slice
