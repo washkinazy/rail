@@ -90,6 +90,7 @@ pub fn run(config: Config) -> Result<()> {
     let clock = layout.contains(Module::Clock);
     let metrics = layout.contains(Module::Sysinfo);
     let network = layout.contains(Module::Network);
+    let systray = layout.contains(Module::Systray);
     if layout.contains(Module::Workspaces) {
         runtime.spawn(backend::workspace_events(send.clone()));
     }
@@ -105,7 +106,7 @@ pub fn run(config: Config) -> Result<()> {
     if layout.contains(Module::Bluetooth) {
         runtime.spawn(bluetooth::events(send.clone()));
     }
-    if layout.contains(Module::Systray) {
+    if systray {
         runtime.spawn(tray::events(send.clone()));
     }
 
@@ -151,6 +152,21 @@ pub fn run(config: Config) -> Result<()> {
             panel.sync_monitors(monitors);
         }
     });
+    if systray {
+        let weak = Rc::downgrade(&panel);
+        gtk::IconTheme::for_display(&display).connect_changed(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(panel) = weak.upgrade() {
+                    let state = panel.state.borrow();
+                    for bar in panel.bars.borrow().iter() {
+                        bar.tray_items.borrow_mut().clear();
+                        bar.update_tray(&panel, state.tray.as_ref());
+                    }
+                }
+            });
+        });
+    }
     let weak = Rc::downgrade(&panel);
     glib::MainContext::default().spawn_local(async move {
         while let Some(message) = inbox.recv().await {
@@ -780,12 +796,21 @@ impl Bar {
         }
         panel.close_menu();
         empty(&self.tray);
+        let icon_theme = gtk::IconTheme::for_display(&self.tray.display());
         for item in items {
             let button = flat_button("");
             button.set_size_request(24, 28);
             button.set_tooltip_text(Some(&item.label));
             button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
-            if let Some(icon) = &item.icon {
+            if let Some(name) = item
+                .themed_icon
+                .as_deref()
+                .filter(|name| icon_theme.has_icon(name))
+            {
+                let image = gtk::Image::from_icon_name(name);
+                image.set_pixel_size(18);
+                button.set_child(Some(&image));
+            } else if let Some(icon) = &item.icon {
                 let bytes = glib::Bytes::from_owned(icon.rgba.clone());
                 let format = if icon.premultiplied {
                     gdk::MemoryFormat::R8g8b8a8Premultiplied

@@ -14,7 +14,9 @@ panel on each output and follows the desktop GTK settings.
   `wpctl` and refreshes on mixer events from `pactl subscribe`.
 - See the default network connection and Wi-Fi signal when available.
 - Use StatusNotifier tray icons and menus. Rail registers as a second tray
-  host when Waybar owns the watcher and provides a watcher when needed.
+  host when Waybar owns the watcher and provides a watcher when needed. It
+  uses the active GTK icon theme for named icons and also accepts icons
+  provided by the application.
 - Open the existing session menu from the Session button.
 
 ## Local development

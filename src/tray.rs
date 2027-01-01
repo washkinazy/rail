@@ -1,10 +1,9 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    env,
     fs::File,
     future::poll_fn,
     io::{Cursor, Read},
-    path::{Path, PathBuf},
+    path::Path,
     pin::Pin,
     sync::Arc,
     time::Duration,
@@ -65,6 +64,7 @@ pub struct Icon {
 pub struct Item {
     pub id: ItemId,
     pub label: String,
+    pub themed_icon: Option<String>,
     pub icon: Option<Icon>,
     pub is_menu: bool,
 }
@@ -210,7 +210,7 @@ pub async fn events(tx: Sender<Message>) {
                 }
                 let my_name = connection.unique_name().context("get notifier host name")?;
                 let mut last_owner = None;
-                let mut icons = ThemeIcons::default();
+                let mut icons = FileIcons::default();
                 loop {
                     let name = BusName::try_from(WATCHER)?;
                     if !dbus.name_has_owner(name.clone()).await? {
@@ -330,27 +330,39 @@ async fn watch_item_signals(
 }
 
 #[derive(Default)]
-struct ThemeIcons(HashMap<(String, Option<String>), Option<Icon>>);
+struct FileIcons(HashMap<(String, Option<String>), Icon>);
 
-impl ThemeIcons {
-    fn get(&mut self, name: String, custom: Option<String>) -> Option<Icon> {
-        if name.is_empty() {
+impl FileIcons {
+    fn get(&mut self, name: &str, custom: Option<&str>) -> Option<Icon> {
+        if !valid_icon_name(name) {
             return None;
         }
+        let path = Path::new(name);
+        let custom = if path.is_absolute() {
+            None
+        } else {
+            Some(custom.filter(|path| Path::new(path).is_absolute())?)
+        };
+        let key = (name.to_owned(), custom.map(str::to_owned));
+        if let Some(icon) = self.0.get(&key) {
+            return Some(icon.clone());
+        }
+        let icon = match custom {
+            Some(root) => private_icon(Path::new(root), themed_name(name)?),
+            None => file_icon(path),
+        }?;
         if self.0.len() >= 128 {
             self.0.clear();
         }
-        self.0
-            .entry((name, custom))
-            .or_insert_with_key(|(name, custom)| theme_icon(name, custom.as_deref()))
-            .clone()
+        self.0.insert(key, icon.clone());
+        Some(icon)
     }
 }
 
 async fn read_item(
     connection: &Connection,
     id: ItemId,
-    icons: &mut ThemeIcons,
+    icons: &mut FileIcons,
 ) -> Result<Option<Item>> {
     let proxy = Proxy::new(connection, id.name.as_str(), id.path.as_str(), ITEM).await?;
     let status = proxy
@@ -375,9 +387,10 @@ async fn read_item(
         .await
         .unwrap_or_default();
     let custom_theme = proxy.get_property::<String>("IconThemePath").await.ok();
-    let icon = if let Some(icon) = icons.get(icon_name, custom_theme) {
-        Some(icon)
-    } else {
+    let mut icon = icons.get(&icon_name, custom_theme.as_deref());
+    let mut themed_icon = None;
+    if icon.is_none() {
+        themed_icon = themed_name(&icon_name).map(str::to_owned);
         let pictures = proxy
             .get_property::<Vec<(i32, i32, Vec<u8>)>>(if attention {
                 "AttentionIconPixmap"
@@ -386,8 +399,8 @@ async fn read_item(
             })
             .await
             .unwrap_or_default();
-        pixmap(pictures)
-    };
+        icon = pixmap(pictures);
+    }
     let label = [title.as_str(), app_id.as_str(), id.name.as_str()]
         .into_iter()
         .find(|part| !part.trim().is_empty())
@@ -401,22 +414,53 @@ async fn read_item(
     Ok(Some(Item {
         label,
         id,
+        themed_icon,
         icon,
         is_menu,
     }))
 }
 
 fn pixmap(pictures: Vec<(i32, i32, Vec<u8>)>) -> Option<Icon> {
+    const MAX_INPUT_SIDE: i32 = 512;
+    const MAX_RASTER_SIDE: i32 = 36;
     let (width, height, mut pixels) = pictures
         .into_iter()
         .filter(|(width, height, pixels)| {
-            (1..=256).contains(width)
-                && (1..=256).contains(height)
+            (1..=MAX_INPUT_SIDE).contains(width)
+                && (1..=MAX_INPUT_SIDE).contains(height)
                 && pixels.len() == (*width as usize) * (*height as usize) * 4
         })
         .min_by_key(|(w, h, _)| (w.abs_diff(18) + h.abs_diff(18), -(w * h)))?;
+    let longest = width.max(height);
+    let downscale = longest > MAX_RASTER_SIDE;
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.rotate_left(1);
+        if downscale {
+            // Filter transparent pixels in premultiplied space so edges keep their color.
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+    if downscale {
+        let raster = ::image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
+        let target = |side: i32| ((side * MAX_RASTER_SIDE + longest / 2) / longest).max(1);
+        let width = target(width);
+        let height = target(height);
+        let pixels = ::image::imageops::resize(
+            &raster,
+            width as u32,
+            height as u32,
+            ::image::imageops::FilterType::Triangle,
+        )
+        .into_raw();
+        return Some(Icon {
+            width,
+            height,
+            rgba: pixels.into(),
+            premultiplied: true,
+        });
     }
     Some(Icon {
         width,
@@ -426,43 +470,35 @@ fn pixmap(pictures: Vec<(i32, i32, Vec<u8>)>) -> Option<Icon> {
     })
 }
 
-fn theme_icon(name: &str, custom: Option<&str>) -> Option<Icon> {
-    if name.is_empty() || name.len() > 256 {
+fn valid_icon_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+}
+
+fn themed_name(name: &str) -> Option<&str> {
+    let name = [".png", ".svg", ".xpm"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    (valid_icon_name(name) && !name.contains('/') && !matches!(name, "." | "..")).then_some(name)
+}
+
+fn private_icon(root: &Path, name: &str) -> Option<Icon> {
+    if !root.is_dir() {
         return None;
     }
-    if Path::new(name).is_absolute() {
-        return file_icon(Path::new(name));
-    }
-    if name.contains('/') || name == "." || name == ".." {
-        return None;
-    }
-    let home = env::var_os("HOME").map(PathBuf::from);
-    let mut roots = Vec::new();
-    if let Some(path) = custom.map(PathBuf::from).filter(|path| path.is_absolute()) {
-        roots.push(path);
-    }
-    if let Some(home) = home {
-        roots.push(home.join(".local/share/icons"));
-        roots.push(home.join(".icons"));
-    }
-    roots.push(PathBuf::from("/usr/share/icons"));
-    roots.push(PathBuf::from("/usr/share/pixmaps"));
-    for root in roots {
-        for extension in ["png", "svg"] {
-            let file = format!("{name}.{extension}");
-            if let Some(icon) = file_icon(&root.join(&file)) {
-                return Some(icon);
-            }
-            for theme in ["hicolor", "Adwaita", "breeze", "Papirus"] {
-                for size in [
-                    "22x22", "24x24", "16x16", "32x32", "48x48", "scalable", "symbolic",
-                ] {
-                    for category in ["status", "apps", "devices", "actions"] {
-                        if let Some(icon) =
-                            file_icon(&root.join(theme).join(size).join(category).join(&file))
-                        {
-                            return Some(icon);
-                        }
+    for extension in ["png", "svg"] {
+        let file = format!("{name}.{extension}");
+        if let Some(icon) = file_icon(&root.join(&file)) {
+            return Some(icon);
+        }
+        for theme in ["", "hicolor", "Adwaita", "breeze", "Papirus"] {
+            let theme = root.join(theme);
+            for size in [
+                "22x22", "24x24", "16x16", "32x32", "48x48", "scalable", "symbolic",
+            ] {
+                for category in ["status", "apps", "devices", "actions"] {
+                    if let Some(icon) = file_icon(&theme.join(size).join(category).join(&file)) {
+                        return Some(icon);
                     }
                 }
             }
@@ -805,8 +841,33 @@ mod tests {
 
     #[test]
     fn validates_tray_pixmap_dimensions() {
-        assert!(pixmap(vec![(256, 256, vec![0; 5])]).is_none());
+        assert!(pixmap(vec![(512, 512, vec![0; 5])]).is_none());
+        assert!(pixmap(vec![(513, 1, vec![0; 513 * 4])]).is_none());
         assert!(pixmap(vec![(1, 1, vec![255, 0, 0, 0])]).is_some());
+    }
+
+    #[test]
+    fn downscales_large_argb_icons_in_premultiplied_space() {
+        let image = pixmap(vec![(512, 512, [128, 240, 40, 60].repeat(512 * 512))]).unwrap();
+        assert_eq!((image.width, image.height), (36, 36));
+        assert!(image.premultiplied);
+        assert_eq!(image.rgba.len(), 36 * 36 * 4);
+        assert_eq!(&image.rgba[..4], &[120, 20, 30, 128]);
+
+        let wide = pixmap(vec![(512, 256, [255, 0, 0, 0].repeat(512 * 256))]).unwrap();
+        assert_eq!((wide.width, wide.height), (36, 18));
+    }
+
+    #[test]
+    fn passes_only_bare_names_to_the_desktop_theme() {
+        assert_eq!(
+            themed_name("drive-removable-media-usb-pendrive"),
+            Some("drive-removable-media-usb-pendrive")
+        );
+        assert_eq!(themed_name("com.example.App.svg"), Some("com.example.App"));
+        for name in ["", ".", "..", "../icon", "/app/icon.svg", "bad\0name"] {
+            assert_eq!(themed_name(name), None, "{name:?}");
+        }
     }
 
     #[test]
