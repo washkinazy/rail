@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/washkinazy/rail/compare/v0.5.0...v0.6.0) (2027-01-01)
+
+
+### Features
+
+* open a calendar from the clock ([#25](https://github.com/washkinazy/rail/issues/25)) ([aa5c46a](https://github.com/washkinazy/rail/commit/aa5c46a396b455d93d1e71d29e1a68d0c9e9f02f))
+
 ## [0.5.0](https://github.com/washkinazy/rail/compare/v0.4.0...v0.5.0) (2027-01-01)
 
 
