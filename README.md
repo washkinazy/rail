@@ -6,7 +6,8 @@ panel on each output and follows the desktop GTK settings.
 - Click a workspace to focus it, or scroll through the workspaces on that monitor.
 - See active microphone and video capture streams. The camera indicator uses
   the existing `~/.local/bin/waybar-camera` helper, including its device checks.
-- Read the time and hover over the clock for the calendar.
+- Click the clock to open a calendar beneath it. Use the arrows to browse months.
+  Click the clock again or click outside the calendar to dismiss it.
 - See CPU and memory use and click either to open btop.
 - Scroll over volume to adjust the default output, right-click to mute, or
   left-click to open pavucontrol-qt. Rail uses WirePlumber directly through

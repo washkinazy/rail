@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use chrono::{Datelike, Local, NaiveDate, Weekday};
+use chrono::Local;
 use gtk::{gdk, glib, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use niri_ipc::Workspace;
@@ -466,9 +466,10 @@ impl Bar {
         let camera = label("Camera");
         let clock = label("");
         let center = row(8);
-        for widget in [&microphone, &sharing, &camera, &clock] {
+        for widget in [&microphone, &sharing, &camera] {
             center.append(widget);
         }
+        center.append(&calendar_button(panel, &clock));
 
         let cpu = launch_button("CPU —", Launch::Monitor);
         let memory = launch_button("RAM —", Launch::Monitor);
@@ -557,11 +558,6 @@ impl Bar {
         let time = Local::now();
         self.clock
             .set_label(&time.format("%a %d %b  %H:%M").to_string());
-        let calendar = glib::markup_escape_text(&calendar(time.date_naive()));
-        let markup = format!("<tt>{calendar}</tt>");
-        if self.clock.tooltip_markup().as_deref() != Some(markup.as_str()) {
-            self.clock.set_tooltip_markup(Some(&markup));
-        }
     }
 
     fn update_indicators(&self, state: &State) {
@@ -737,6 +733,32 @@ fn flat_button(value: &str) -> gtk::Button {
     button
 }
 
+fn calendar_button(panel: &Rc<Panel>, clock: &gtk::Label) -> gtk::MenuButton {
+    let calendar = gtk::Calendar::new();
+    calendar.connect_map(|calendar| {
+        if let Ok(today) = glib::DateTime::now_local() {
+            calendar.select_day(&today);
+        }
+    });
+    let popup = gtk::Popover::builder()
+        .position(gtk::PositionType::Bottom)
+        .autohide(true)
+        .child(&calendar)
+        .build();
+    let weak = Rc::downgrade(panel);
+    popup.connect_map(move |_| {
+        if let Some(panel) = weak.upgrade() {
+            panel.close_menu();
+        }
+    });
+    gtk::MenuButton::builder()
+        .child(clock)
+        .direction(gtk::ArrowType::Down)
+        .has_frame(false)
+        .popover(&popup)
+        .build()
+}
+
 fn launch_button(label: &str, target: Launch) -> gtk::Button {
     let button = flat_button(label);
     button.connect_clicked(move |_| {
@@ -787,25 +809,4 @@ async fn report<T>(task: tokio::task::JoinHandle<Result<T>>) -> Option<T> {
             None
         }
     }
-}
-fn calendar(today: NaiveDate) -> String {
-    let first = today.with_day(1).unwrap_or(today);
-    let mut date = first;
-    let mut result = format!("{}\nMo  Tu  We  Th  Fr  Sa  Su\n", today.format("%B %Y"));
-    for _ in 0..first.weekday().num_days_from_monday() {
-        result.push_str("    ");
-    }
-    while date.month() == today.month() {
-        if date == today {
-            result.push_str(&format!("[{:>2}]", date.day()));
-        } else {
-            result.push_str(&format!(" {:>2} ", date.day()));
-        }
-        if date.weekday() == Weekday::Sun {
-            result.push('\n');
-        }
-        let Some(next) = date.succ_opt() else { break };
-        date = next;
-    }
-    result
 }
