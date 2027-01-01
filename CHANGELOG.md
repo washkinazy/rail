@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/washkinazy/rail/compare/v0.8.1...v0.8.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* tighten status module and tray spacing ([#33](https://github.com/washkinazy/rail/issues/33)) ([e8e5acd](https://github.com/washkinazy/rail/commit/e8e5acd3aecf15d439e73f13ddd260c28f18716f))
+
 ## [0.8.1](https://github.com/washkinazy/rail/compare/v0.8.0...v0.8.1) (2027-01-01)
 
 
