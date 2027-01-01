@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/washkinazy/rail/compare/v0.6.0...v0.7.0) (2027-01-01)
+
+
+### Features
+
+* configure panel modules and labels ([#27](https://github.com/washkinazy/rail/issues/27)) ([496615f](https://github.com/washkinazy/rail/commit/496615fb570ed9ebb0db03fe6cc4cd96a179065b))
+
 ## [0.6.0](https://github.com/washkinazy/rail/compare/v0.5.0...v0.6.0) (2027-01-01)
 
 
