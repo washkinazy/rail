@@ -16,7 +16,8 @@ panel on each output and follows the desktop GTK settings.
 - Use StatusNotifier tray icons and menus. Rail registers as a second tray
   host when Waybar owns the watcher and provides a watcher when needed. It
   uses the active GTK icon theme for named icons and also accepts icons
-  provided by the application.
+  provided by the application. Right-click an icon to open its GTK context menu
+  below the bar, and click outside the menu to dismiss it.
 - Open the existing session menu from the Session button.
 
 ## Local development

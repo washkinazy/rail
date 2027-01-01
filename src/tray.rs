@@ -79,17 +79,29 @@ pub struct Tray {
 pub struct Menu {
     pub item: ItemId,
     pub path: String,
-    pub title: String,
     pub parent: i32,
     pub entries: Vec<Entry>,
 }
 
-#[derive(Clone, Debug)]
-pub struct Entry {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Separator,
+    Item(MenuItem),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem {
     pub id: i32,
     pub label: String,
     pub enabled: bool,
     pub submenu: bool,
+    pub toggle: Option<Toggle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toggle {
+    Checkmark(bool),
+    Radio(bool),
 }
 
 #[derive(Default)]
@@ -615,9 +627,11 @@ pub async fn click(connection: &Connection, item: Item, click: Click) -> Result<
         _ => {
             if let Ok(path) = proxy.get_property::<zbus::OwnedObjectPath>("Menu").await
                 && path.as_str() != "/"
-                && let Ok(menu) =
-                    menu_at(connection, item.id.clone(), path.to_string(), item.label, 0).await
-                && !menu.entries.is_empty()
+                && let Ok(menu) = menu_at(connection, item.id.clone(), path.to_string(), 0).await
+                && menu
+                    .entries
+                    .iter()
+                    .any(|entry| matches!(entry, Entry::Item(_)))
             {
                 return Ok(Some(menu));
             }
@@ -635,7 +649,6 @@ pub async fn menu_at(
     connection: &Connection,
     item: ItemId,
     path: String,
-    title: String,
     parent: i32,
 ) -> Result<Menu> {
     let proxy = Proxy::new(connection, item.name.as_str(), path.as_str(), MENU).await?;
@@ -656,48 +669,63 @@ pub async fn menu_at(
         .2
         .into_iter()
         .take(40)
-        .filter_map(|child| {
-            let (id, props, _): Layout = child.try_into().ok()?;
-            let get_string = |key| props.get(key).and_then(|v| <&str>::try_from(v).ok());
-            let get_bool = |key| props.get(key).and_then(|v| bool::try_from(v).ok());
-            if get_bool("visible") == Some(false) || get_string("type") == Some("separator") {
-                return None;
-            }
-            let label = get_string("label")?.replace('_', "");
-            let checked = props
-                .get("toggle-state")
-                .and_then(|v| i32::try_from(v).ok())
-                == Some(1);
-            let submenu = get_string("children-display") == Some("submenu");
-            let label: String = label
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .take(100)
-                .collect();
-            let prefix = if checked { "✓ " } else { "" };
-            let suffix = if submenu { " ›" } else { "" };
-            Some(Entry {
-                id,
-                label: format!("{prefix}{label}{suffix}"),
-                enabled: get_bool("enabled") != Some(false),
-                submenu,
-            })
-        })
+        .filter_map(|child| menu_entry(child.try_into().ok()?))
         .collect();
     Ok(Menu {
         item,
         path,
-        title,
         parent,
         entries,
     })
+}
+
+fn menu_entry((id, props, _): Layout) -> Option<Entry> {
+    let get_string = |key| props.get(key).and_then(|v| <&str>::try_from(v).ok());
+    let get_bool = |key| props.get(key).and_then(|v| bool::try_from(v).ok());
+    if get_bool("visible") == Some(false) {
+        return None;
+    }
+    if get_string("type") == Some("separator") {
+        return Some(Entry::Separator);
+    }
+
+    let checked = match props
+        .get("toggle-state")
+        .and_then(|value| i32::try_from(value).ok())
+    {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    };
+    let toggle = match (get_string("toggle-type"), checked) {
+        (Some("checkmark"), Some(checked)) => Some(Toggle::Checkmark(checked)),
+        (Some("radio"), Some(checked)) => Some(Toggle::Radio(checked)),
+        _ => None,
+    };
+    Some(Entry::Item(MenuItem {
+        id,
+        label: menu_label(get_string("label")?),
+        enabled: get_bool("enabled") != Some(false),
+        submenu: get_string("children-display") == Some("submenu"),
+        toggle,
+    }))
+}
+
+fn menu_label(text: &str) -> String {
+    let mut characters = text.chars().filter(|ch| !ch.is_control());
+    std::iter::from_fn(|| match characters.next()? {
+        '_' => characters.next(),
+        character => Some(character),
+    })
+    .take(100)
+    .collect()
 }
 
 pub async fn activate_entry(connection: &Connection, menu: Menu, id: i32) -> Result<()> {
     ensure!(
         menu.entries
             .iter()
-            .any(|entry| entry.id == id && entry.enabled && !entry.submenu),
+            .any(|entry| matches!(entry, Entry::Item(item) if item.id == id && item.enabled && !item.submenu)),
         "tray menu entry unavailable"
     );
     let proxy = Proxy::new(
@@ -717,6 +745,36 @@ pub async fn activate_entry(connection: &Connection, menu: Menu, id: i32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retains_visible_menu_separators_and_item_state() {
+        let separator = HashMap::from([("type".into(), zbus::Str::from("separator").into())]);
+        assert_eq!(
+            menu_entry((1, separator.clone(), Vec::new())),
+            Some(Entry::Separator)
+        );
+        let mut hidden = separator;
+        hidden.insert("visible".into(), false.into());
+        assert_eq!(menu_entry((2, hidden, Vec::new())), None);
+
+        let item = HashMap::from([
+            ("label".into(), zbus::Str::from("_Network__lab\n").into()),
+            ("enabled".into(), false.into()),
+            ("children-display".into(), zbus::Str::from("submenu").into()),
+            ("toggle-type".into(), zbus::Str::from("radio").into()),
+            ("toggle-state".into(), 1_i32.into()),
+        ]);
+        assert_eq!(
+            menu_entry((3, item, Vec::new())),
+            Some(Entry::Item(MenuItem {
+                id: 3,
+                label: "Network_lab".into(),
+                enabled: false,
+                submenu: true,
+                toggle: Some(Toggle::Radio(true)),
+            }))
+        );
+    }
 
     #[derive(Default)]
     struct ExampleNotifier {
