@@ -58,6 +58,6 @@ sed -i 's|%%h/.local/bin/|%{_bindir}/|' %{buildroot}%{_userunitdir}/rail.service
 
 %files
 %license LICENSE
-%doc README.md CHANGELOG.md
+%doc README.md CHANGELOG.md config.example.kdl
 %{_bindir}/%{name}
 %{_userunitdir}/rail.service

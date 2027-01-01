@@ -1,0 +1,32 @@
+// Copy to ~/.config/rail/config.kdl and restart Rail to apply changes.
+layout {
+    left {
+        module "workspaces"
+    }
+    middle {
+        module "privacy"
+        module "clock"
+    }
+    right {
+        module "sysinfo"
+        module "volume"
+        module "network"
+        // module "bluetooth"
+        module "systray"
+        separator
+        // Use text "|" for a literal separator or add any other text.
+        module "session"
+    }
+}
+
+clock {
+    format "%a %d %b  %H:%M"
+}
+
+workspaces {
+    style "names"
+    // Set style to "numbers" or "circles" to pick another default.
+    // active-circle "●"
+    // inactive-circle "○"
+    // label 1 "Web"
+}

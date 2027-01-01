@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod bluetooth;
+mod config;
 mod panel;
 mod tray;
 
@@ -26,6 +28,7 @@ enum Message {
     Privacy(Option<Privacy>),
     Camera(Option<Camera>),
     Network(Option<Network>),
+    Bluetooth(Option<bluetooth::Bluetooth>),
     Tray(Option<tray::Tray>),
 }
 
@@ -45,17 +48,23 @@ fn run() -> Result<()> {
         [] => {}
         [arg] if arg == "daemon" => {}
         [arg] if arg == "--help" || arg == "-h" => {
-            println!("Usage: rail [daemon]\nRuns the Rail panel until stopped.");
+            println!("Usage: rail [daemon | --check-config]\nRuns the Rail panel until stopped.");
             return Ok(());
         }
         [arg] if arg == "--version" || arg == "-V" => {
             println!("rail {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        _ => bail!("usage: rail [daemon]"),
+        [arg] if arg == "--check-config" => {
+            config::Config::load()?;
+            println!("Rail configuration is valid.");
+            return Ok(());
+        }
+        _ => bail!("usage: rail [daemon | --check-config]"),
     }
+    let config = config::Config::load()?;
     let _instance = claim()?;
-    panel::run()
+    panel::run(config)
 }
 
 fn claim() -> Result<File> {
