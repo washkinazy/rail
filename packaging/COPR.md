@@ -2,13 +2,14 @@
 
 Release Please updates `VERSION`, Cargo metadata, the release manifest, and
 `packaging/rail.spec`. Once the generated release PR merges, Actions queues
-its `vX.Y.Z` tag for an SCM build in `washkinazy/vShell`. COPR builds from the
-tag using rpkg. Networking is requested for that build to fetch locked crates.
+its `vX.Y.Z` tag for an SCM build in `washkinazy/wayland-utils` when the
+`COPR_PUBLISH_ENABLED` repository variable is `true`. COPR builds from the tag
+using rpkg. Networking is requested for that build to fetch locked crates.
 
 The repository needs the existing `RELEASE_PLEASE_TOKEN` and a `COPR_CONFIG`
 Actions secret containing the COPR API client configuration for an account with
-permission to build in `washkinazy/vShell`. The workflow uses a private file for
-these credentials and removes it on exit.
+permission to build in `washkinazy/wayland-utils`. The workflow stores these
+credentials in a private file and removes it on exit.
 
 Cargo, code, and packaging changes run the Fedora build matrix, including RPM
 build and package tests. Generated version-only PRs still validate release
