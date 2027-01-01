@@ -47,6 +47,57 @@ desktop utilities. Audio and privacy use `wpctl`, `pactl`, and `pw-dump`.
 Network status uses `ip` and `nmcli`. The btop, mixer, camera, and session
 actions expect the same programs or scripts used by the existing panel.
 
+## Configuration
+
+Rail reads `${XDG_CONFIG_HOME:-$HOME/.config}/rail/config.kdl` on startup. Copy
+[the example](config.example.kdl) to that path to start with the default layout.
+`rail --check-config` validates the file without opening the panel. After
+editing the file, rerun `just run` or restart `rail.service`.
+Use `just run --check-config` to validate with the debug build.
+
+```kdl
+layout {
+    left {
+        module "workspaces"
+        text "|"
+        module "sysinfo"
+    }
+    middle {
+        module "clock"
+    }
+    right {
+        module "network"
+        module "bluetooth"
+        module "volume"
+        module "systray"
+        separator
+        module "session"
+    }
+}
+
+clock {
+    format "%a %b %d · %I:%M %p"
+}
+
+workspaces {
+    style "circles"
+    label 1 "web"
+}
+```
+
+- Sections render entries in order. If you define `layout`, omitted sections
+  stay empty. Omit a module to hide it. Each module can appear once.
+- Modules are `workspaces`, `clock`, `sysinfo` (CPU and RAM), `network`,
+  `bluetooth`, `volume`, `privacy` (microphone, sharing, and camera), `systray`,
+  and `session`. `text` adds literal text and `separator` adds a vertical divider.
+  Bluetooth reads status from BlueZ when available.
+- `clock.format` uses [strftime format specifiers](https://docs.rs/chrono/latest/chrono/format/strftime/).
+  Clicking the clock still opens the calendar.
+- Workspace styles are `names` (the default, with numbers for unnamed
+  workspaces), `numbers`, and `circles`. Use `label INDEX "text"` to override
+  an individual workspace's label on each output. Set `active-circle` and
+  `inactive-circle` to choose different glyphs for the `circles` style.
+
 ## Local installation
 
 `just install` builds the release in Podman and installs `~/.local/bin/rail` and
@@ -63,8 +114,7 @@ After reinstalling, run `systemctl --user daemon-reload` and
 `systemctl --user restart rail.service` to run the new build. To uninstall, stop
 the service, run `just uninstall`, and reload the user manager.
 
-Theme selection, configuration, and module placement are tracked in
-[TODO.md](TODO.md).
+Theme selection and panel position are tracked in [TODO.md](TODO.md).
 
 ## Fedora RPM
 

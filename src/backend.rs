@@ -408,15 +408,15 @@ pub struct Camera {
     pub unavailable: bool,
 }
 
-pub async fn periodic(tx: Sender<Message>) {
-    let mut counter = cpu_counters();
+pub async fn periodic(tx: Sender<Message>, metrics: bool, net: bool, capture: bool) {
+    let mut counter = metrics.then(cpu_counters).flatten();
     let mut cpu_timer = interval(Duration::from_secs(5));
     let mut privacy_timer = interval(Duration::from_secs(2));
     cpu_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     privacy_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            _ = cpu_timer.tick() => {
+            _ = cpu_timer.tick(), if metrics => {
                 let next = cpu_counters();
                 let cpu = counter.zip(next).and_then(|((old_idle, old_total), (idle, total))| {
                     let total = total.checked_sub(old_total)?;
@@ -427,11 +427,15 @@ pub async fn periodic(tx: Sender<Message>) {
                 let metrics = Metrics { cpu, memory: memory() };
                 if tx.send(Message::Metrics(metrics)).await.is_err() { return; }
             }
-            _ = privacy_timer.tick() => {
-                let (network, camera) = tokio::join!(network(), camera());
-                if tx.send(Message::Network(network)).await.is_err()
-                    || tx.send(Message::Camera(camera)).await.is_err() { return; }
+            _ = privacy_timer.tick(), if net || capture => {
+                let (network, camera) = tokio::join!(
+                    async { if net { network().await } else { None } },
+                    async { if capture { camera().await } else { None } },
+                );
+                if (net && tx.send(Message::Network(network)).await.is_err())
+                    || (capture && tx.send(Message::Camera(camera)).await.is_err()) { return; }
             }
+            else => return,
         }
     }
 }

@@ -18,6 +18,8 @@ use tokio::{
 use crate::{
     Message,
     backend::{self, Audio, AudioAction, Camera, Launch, Metrics, Network, Privacy},
+    bluetooth::{self, Bluetooth},
+    config::{Config, Entry, Module},
     tray,
 };
 
@@ -31,11 +33,13 @@ struct State {
     metrics: Option<Metrics>,
     camera: Option<Camera>,
     network: Option<Network>,
+    bluetooth: Option<Bluetooth>,
     privacy: Option<Privacy>,
     tray: Option<tray::Tray>,
 }
 
 struct Panel {
+    config: Config,
     state: RefCell<State>,
     bars: RefCell<Vec<Bar>>,
     runtime: runtime::Handle,
@@ -50,6 +54,7 @@ struct Bar {
     monitor: gdk::Monitor,
     window: gtk::Window,
     workspaces: gtk::Box,
+    privacy: gtk::Box,
     microphone: gtk::Label,
     sharing: gtk::Label,
     camera: gtk::Label,
@@ -58,11 +63,12 @@ struct Bar {
     memory: gtk::Button,
     volume: gtk::Button,
     network: gtk::Label,
+    bluetooth: gtk::Label,
     tray: gtk::Box,
     tray_items: RefCell<Vec<tray::Item>>,
 }
 
-pub fn run() -> Result<()> {
+pub fn run(config: Config) -> Result<()> {
     glib::set_prgname(Some(NAME));
     gtk::init().context("open the GTK display")?;
     ensure!(
@@ -78,11 +84,29 @@ pub fn run() -> Result<()> {
         .context("start the Rail workers")?;
 
     let (send, mut inbox) = mpsc::channel(32);
-    runtime.spawn(backend::workspace_events(send.clone()));
-    runtime.spawn(backend::audio_events(send.clone()));
-    runtime.spawn(backend::privacy_events(send.clone()));
-    runtime.spawn(backend::periodic(send.clone()));
-    runtime.spawn(tray::events(send.clone()));
+    let layout = &config.layout;
+    let privacy = layout.contains(Module::Privacy);
+    let clock = layout.contains(Module::Clock);
+    let metrics = layout.contains(Module::Sysinfo);
+    let network = layout.contains(Module::Network);
+    if layout.contains(Module::Workspaces) {
+        runtime.spawn(backend::workspace_events(send.clone()));
+    }
+    if layout.contains(Module::Volume) {
+        runtime.spawn(backend::audio_events(send.clone()));
+    }
+    if privacy {
+        runtime.spawn(backend::privacy_events(send.clone()));
+    }
+    if metrics || network || privacy {
+        runtime.spawn(backend::periodic(send.clone(), metrics, network, privacy));
+    }
+    if layout.contains(Module::Bluetooth) {
+        runtime.spawn(bluetooth::events(send.clone()));
+    }
+    if layout.contains(Module::Systray) {
+        runtime.spawn(tray::events(send.clone()));
+    }
 
     let (focus, mut focuses) = mpsc::channel(8);
     runtime.spawn(async move {
@@ -108,6 +132,7 @@ pub fn run() -> Result<()> {
     });
 
     let panel = Rc::new(Panel {
+        config,
         state: RefCell::default(),
         bars: RefCell::default(),
         runtime: runtime.handle().clone(),
@@ -132,16 +157,18 @@ pub fn run() -> Result<()> {
             panel.update(message);
         }
     });
-    let weak = Rc::downgrade(&panel);
-    glib::timeout_add_local(Duration::from_secs(1), move || {
-        let Some(panel) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        for bar in panel.bars.borrow().iter() {
-            bar.update_clock();
-        }
-        glib::ControlFlow::Continue
-    });
+    if clock {
+        let weak = Rc::downgrade(&panel);
+        glib::timeout_add_local(Duration::from_secs(1), move || {
+            let Some(panel) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            for bar in panel.bars.borrow().iter() {
+                bar.update_clock(&panel.config.clock_format);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     glib::MainLoop::new(None, false).run();
     Ok(())
@@ -222,6 +249,10 @@ impl Panel {
             }
             Message::Network(value) => {
                 state.network = value;
+                (false, false)
+            }
+            Message::Bluetooth(value) => {
+                state.bluetooth = value;
                 (false, false)
             }
         };
@@ -464,15 +495,19 @@ impl Bar {
         let microphone = label("Mic");
         let sharing = label("Sharing");
         let camera = label("Camera");
-        let clock = label("");
-        let center = row(8);
+        let privacy = row(8);
         for widget in [&microphone, &sharing, &camera] {
-            center.append(widget);
+            privacy.append(widget);
         }
-        center.append(&calendar_button(panel, &clock));
+        let clock = label("");
+        clock.set_single_line_mode(true);
+        let clock_button = calendar_button(panel, &clock);
 
         let cpu = launch_button("CPU —", Launch::Monitor);
         let memory = launch_button("RAM —", Launch::Monitor);
+        let sysinfo = row(4);
+        sysinfo.append(&cpu);
+        sysinfo.append(&memory);
         let volume = launch_button("Vol —", Launch::Mixer);
         let audio = panel.adjust_audio.clone();
         on_button(&volume, 3, move || {
@@ -487,23 +522,50 @@ impl Bar {
             });
         });
         let network = label("Network —");
+        let bluetooth = label("Bluetooth —");
         let tray = row(2);
-        let right = row(4);
-        right.append(&cpu);
-        right.append(&memory);
-        right.append(&volume);
-        right.append(&network);
-        right.append(&tray);
-        right.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        right.append(&launch_button("Session", Launch::Session));
+        let session = launch_button("Session", Launch::Session);
+
+        let section = |entries: &[Entry], spacing| {
+            let section = row(spacing);
+            for entry in entries {
+                match entry {
+                    Entry::Module(module) => {
+                        let widget: &gtk::Widget = match module {
+                            Module::Workspaces => workspaces.upcast_ref(),
+                            Module::Privacy => privacy.upcast_ref(),
+                            Module::Clock => clock_button.upcast_ref(),
+                            Module::Sysinfo => sysinfo.upcast_ref(),
+                            Module::Volume => volume.upcast_ref(),
+                            Module::Network => network.upcast_ref(),
+                            Module::Bluetooth => bluetooth.upcast_ref(),
+                            Module::Systray => tray.upcast_ref(),
+                            Module::Session => session.upcast_ref(),
+                        };
+                        section.append(widget);
+                    }
+                    Entry::Text(value) => {
+                        let text = label(value);
+                        text.set_single_line_mode(true);
+                        section.append(&text);
+                    }
+                    Entry::Separator => {
+                        section.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+                    }
+                }
+            }
+            section
+        };
+        let config = &panel.config.layout;
 
         let layout = gtk::CenterBox::builder()
-            .start_widget(&workspaces)
-            .center_widget(&center)
-            .end_widget(&right)
+            .start_widget(&section(&config.left, 4))
+            .center_widget(&section(&config.middle, 8))
+            .end_widget(&section(&config.right, 4))
             .margin_start(9)
             .margin_end(9)
             .build();
+        layout.set_direction(gtk::TextDirection::Ltr);
         layout.add_css_class("rail-panel");
         window.set_child(Some(&layout));
 
@@ -511,6 +573,7 @@ impl Bar {
             monitor,
             window,
             workspaces,
+            privacy,
             microphone,
             sharing,
             camera,
@@ -519,31 +582,41 @@ impl Bar {
             memory,
             volume,
             network,
+            bluetooth,
             tray,
             tray_items: RefCell::default(),
         };
-        bar.update_clock();
+        bar.update_clock(&panel.config.clock_format);
         bar
     }
 
     fn update_workspaces(&self, panel: &Panel, state: &State) {
         empty(&self.workspaces);
         for workspace in workspaces_for(&self.monitor, state) {
-            let name = workspace
-                .name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .map_or_else(
-                    || workspace.idx.to_string(),
-                    |name| name.chars().take(18).collect(),
-                );
-            let button = gtk::Button::with_label(&name);
+            let label = panel.config.workspaces.label(
+                workspace.idx,
+                workspace.name.as_deref(),
+                workspace.is_active,
+            );
+            let text = gtk::Label::new(Some(&label));
+            text.set_single_line_mode(true);
+            let button = gtk::Button::builder().child(&text).build();
+            let identity = match workspace.name.as_deref().filter(|name| !name.is_empty()) {
+                Some(name) => format!("Workspace {}: {name}", workspace.idx),
+                None => format!("Workspace {}", workspace.idx),
+            };
+            let hint = if workspace.is_urgent {
+                format!("{identity} (urgent)")
+            } else {
+                identity
+            };
+            button.set_tooltip_text(Some(&hint));
+            button.update_property(&[gtk::accessible::Property::Label(&hint)]);
             if !workspace.is_active {
                 button.add_css_class("flat");
             }
             if workspace.is_urgent {
                 button.add_css_class("error");
-                button.set_tooltip_text(Some("Urgent workspace"));
             }
             let id = workspace.id;
             let focus = panel.focus.clone();
@@ -554,10 +627,9 @@ impl Bar {
         }
     }
 
-    fn update_clock(&self) {
+    fn update_clock(&self, format: &str) {
         let time = Local::now();
-        self.clock
-            .set_label(&time.format("%a %d %b  %H:%M").to_string());
+        self.clock.set_label(&time.format(format).to_string());
     }
 
     fn update_indicators(&self, state: &State) {
@@ -572,6 +644,8 @@ impl Bar {
         }
         let screen = privacy.filter(|value| !value.screen.is_empty());
         self.sharing.set_visible(screen.is_some());
+        self.privacy
+            .set_visible(mic.is_some() || screen.is_some() || state.camera.is_some());
         if let Some(value) = screen {
             self.sharing.set_tooltip_text(Some(&format!(
                 "Screen sharing or video capture\n{}",
@@ -626,6 +700,18 @@ impl Bar {
                 .as_ref()
                 .map_or("Network data unavailable", |network| &network.details),
         ));
+        self.bluetooth.set_label(
+            state
+                .bluetooth
+                .as_ref()
+                .map_or("Bluetooth —", |bluetooth| &bluetooth.label),
+        );
+        self.bluetooth.set_tooltip_text(Some(
+            state
+                .bluetooth
+                .as_ref()
+                .map_or("Bluetooth data unavailable", |bluetooth| &bluetooth.details),
+        ));
     }
 
     fn update_tray(&self, panel: &Rc<Panel>, tray: Option<&tray::Tray>) {
@@ -635,10 +721,6 @@ impl Bar {
         }
         panel.close_menu();
         empty(&self.tray);
-        if !items.is_empty() {
-            self.tray
-                .append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        }
         for item in items {
             let button = flat_button("");
             button.set_size_request(24, 28);
