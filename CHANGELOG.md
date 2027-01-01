@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/washkinazy/rail/compare/v0.4.0...v0.5.0) (2027-01-01)
+
+
+### Features
+
+* add a debug runner and user service ([#23](https://github.com/washkinazy/rail/issues/23)) ([afb29bf](https://github.com/washkinazy/rail/commit/afb29bf84bcbf20f417d66dd3ab4c695744c13bc))
+
 ## [0.4.0](https://github.com/washkinazy/rail/compare/v0.3.0...v0.4.0) (2026-12-31)
 
 
