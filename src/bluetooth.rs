@@ -14,8 +14,15 @@ const MAX_DEVICE_LABELS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bluetooth {
-    pub label: String,
+    pub status: BluetoothStatus,
     pub details: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BluetoothStatus {
+    NoAdapter,
+    Off,
+    On(usize),
 }
 
 #[zbus::proxy(
@@ -80,7 +87,7 @@ fn summarize(objects: &ManagedObjects) -> Option<Bluetooth> {
     let mut adapters = interfaces(ADAPTER).peekable();
     if adapters.peek().is_none() {
         return Some(Bluetooth {
-            label: "Bluetooth —".into(),
+            status: BluetoothStatus::NoAdapter,
             details: "No Bluetooth adapter".into(),
         });
     }
@@ -96,7 +103,7 @@ fn summarize(objects: &ManagedObjects) -> Option<Bluetooth> {
         });
     if !powered {
         return (!incomplete).then(|| Bluetooth {
-            label: "Bluetooth off".into(),
+            status: BluetoothStatus::Off,
             details: "Bluetooth adapters are powered off".into(),
         });
     }
@@ -112,7 +119,7 @@ fn summarize(objects: &ManagedObjects) -> Option<Bluetooth> {
         .collect();
     if connected.is_empty() {
         return Some(Bluetooth {
-            label: "Bluetooth".into(),
+            status: BluetoothStatus::On(0),
             details: "Bluetooth is on. No connected devices.".into(),
         });
     }
@@ -128,7 +135,7 @@ fn summarize(objects: &ManagedObjects) -> Option<Bluetooth> {
         details.push_str(&format!("\nand {} more", count - MAX_DEVICE_LABELS));
     }
     Some(Bluetooth {
-        label: format!("Bluetooth {count}"),
+        status: BluetoothStatus::On(count),
         details,
     })
 }
@@ -178,7 +185,7 @@ mod tests {
         let interface = ADAPTER.try_into().unwrap();
         let mut properties = HashMap::from([("Powered".into(), false.into())]);
         objects.insert(adapter, HashMap::from([(interface, properties.clone())]));
-        assert_eq!(summarize(&objects).unwrap().label, "Bluetooth off");
+        assert_eq!(summarize(&objects).unwrap().status, BluetoothStatus::Off);
 
         properties.insert("Powered".into(), true.into());
         *objects
@@ -188,7 +195,7 @@ mod tests {
             .values_mut()
             .next()
             .unwrap() = properties;
-        assert_eq!(summarize(&objects).unwrap().label, "Bluetooth");
+        assert_eq!(summarize(&objects).unwrap().status, BluetoothStatus::On(0));
 
         let device = |path: &str, connected, name: &str| {
             (
@@ -212,7 +219,7 @@ mod tests {
             device("/org/bluez/hci0/dev_c", false, "Mouse"),
         ]);
         let status = summarize(&objects).unwrap();
-        assert_eq!(status.label, "Bluetooth 2");
+        assert_eq!(status.status, BluetoothStatus::On(2));
         assert_eq!(
             status.details,
             "2 connected devices\nBluetooth device\nHeadset"

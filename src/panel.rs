@@ -17,10 +17,10 @@ use tokio::{
 
 use crate::{
     Message,
-    backend::{self, Audio, AudioAction, Camera, Launch, Metrics, Network, Privacy},
-    bluetooth::{self, Bluetooth},
-    config::{Config, Entry, Module},
-    tray,
+    backend::{self, Audio, AudioAction, Camera, Launch, Metrics, Network, NetworkLink, Privacy},
+    bluetooth::{self, Bluetooth, BluetoothStatus},
+    config::{ClickAction, Config, Entry, Module},
+    icons, tray,
 };
 
 const BAR_HEIGHT: i32 = 34;
@@ -59,11 +59,11 @@ struct Bar {
     sharing: gtk::Label,
     camera: gtk::Label,
     clock: gtk::Label,
-    cpu: gtk::Button,
-    memory: gtk::Button,
-    volume: gtk::Button,
-    network: gtk::Label,
-    bluetooth: gtk::Label,
+    cpu: Indicator,
+    memory: Indicator,
+    volume: Indicator,
+    network: Indicator,
+    bluetooth: Indicator,
     tray: gtk::Box,
     tray_items: RefCell<Vec<tray::Item>>,
 }
@@ -76,6 +76,7 @@ pub fn run(config: Config) -> Result<()> {
         "the display does not support Wayland layer shell"
     );
     let display = gdk::Display::default().context("get the GTK display")?;
+    icons::register(&display)?;
     install_css(&display);
     let runtime = runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -503,28 +504,34 @@ impl Bar {
         clock.set_single_line_mode(true);
         let clock_button = calendar_button(panel, &clock);
 
-        let cpu = launch_button("CPU —", Launch::Monitor);
-        let memory = launch_button("RAM —", Launch::Monitor);
+        let config = &panel.config;
+        let cpu = Indicator::new(config, Module::Sysinfo, "CPU", "rail-cpu-symbolic");
+        let memory = Indicator::new(config, Module::Sysinfo, "RAM", "rail-memory-symbolic");
         let sysinfo = row(4);
-        sysinfo.append(&cpu);
-        sysinfo.append(&memory);
-        let volume = launch_button("Vol —", Launch::Mixer);
+        sysinfo.append(&cpu.widget);
+        sysinfo.append(&memory.widget);
+        let volume = Indicator::new(config, Module::Volume, "Volume", "rail-volume-symbolic");
         let audio = panel.adjust_audio.clone();
-        on_button(&volume, 3, move || {
+        on_button(&volume.widget, 3, move || {
             let _ = audio.try_send(AudioAction::Mute);
         });
         let audio = panel.adjust_audio.clone();
-        on_scroll(&volume, move |direction| {
+        on_scroll(&volume.widget, move |direction| {
             let _ = audio.try_send(if direction < 0.0 {
                 AudioAction::Raise
             } else {
                 AudioAction::Lower
             });
         });
-        let network = label("Network —");
-        let bluetooth = label("Bluetooth —");
+        let network = Indicator::new(config, Module::Network, "Network", "rail-network-symbolic");
+        let bluetooth = Indicator::new(
+            config,
+            Module::Bluetooth,
+            "Bluetooth",
+            "rail-bluetooth-symbolic",
+        );
         let tray = row(2);
-        let session = launch_button("Session", Launch::Session);
+        let session = Indicator::new(config, Module::Session, "Session", "rail-session-symbolic");
 
         let section = |entries: &[Entry], spacing| {
             let section = row(spacing);
@@ -536,11 +543,11 @@ impl Bar {
                             Module::Privacy => privacy.upcast_ref(),
                             Module::Clock => clock_button.upcast_ref(),
                             Module::Sysinfo => sysinfo.upcast_ref(),
-                            Module::Volume => volume.upcast_ref(),
-                            Module::Network => network.upcast_ref(),
-                            Module::Bluetooth => bluetooth.upcast_ref(),
+                            Module::Volume => &volume.widget,
+                            Module::Network => &network.widget,
+                            Module::Bluetooth => &bluetooth.widget,
                             Module::Systray => tray.upcast_ref(),
-                            Module::Session => session.upcast_ref(),
+                            Module::Session => &session.widget,
                         };
                         section.append(widget);
                     }
@@ -550,18 +557,22 @@ impl Bar {
                         section.append(&text);
                     }
                     Entry::Separator => {
-                        section.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+                        if let Some(value) = &config.separator {
+                            let text = label(value);
+                            text.set_single_line_mode(true);
+                            section.append(&text);
+                        } else {
+                            section.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+                        }
                     }
                 }
             }
             section
         };
-        let config = &panel.config.layout;
-
         let layout = gtk::CenterBox::builder()
-            .start_widget(&section(&config.left, 4))
-            .center_widget(&section(&config.middle, 8))
-            .end_widget(&section(&config.right, 4))
+            .start_widget(&section(&config.layout.left, 4))
+            .center_widget(&section(&config.layout.middle, 8))
+            .end_widget(&section(&config.layout.right, 4))
             .margin_start(9)
             .margin_end(9)
             .build();
@@ -662,14 +673,11 @@ impl Bar {
             self.camera.set_tooltip_text(Some(&camera.details));
         }
         let cpu = state.metrics.as_ref().and_then(|metrics| metrics.cpu);
-        let cpu_label = cpu.map_or_else(|| "CPU —".into(), |value| format!("CPU {value}%"));
-        self.cpu.set_label(&cpu_label);
+        let cpu = percentage(cpu);
+        self.cpu
+            .update(&format!("CPU {cpu}"), &cpu, "rail-cpu-symbolic", None);
         let memory = state.metrics.as_ref().and_then(|metrics| metrics.memory);
-        let memory_label = memory.map_or_else(
-            || "RAM —".into(),
-            |(percent, _, _)| format!("RAM {percent}%"),
-        );
-        self.memory.set_label(&memory_label);
+        let memory_usage = percentage(memory.map(|(percent, _, _)| percent));
         let memory_hint = memory.map_or_else(
             || "Memory data unavailable".into(),
             |(_, used, total)| {
@@ -680,38 +688,89 @@ impl Bar {
                 )
             },
         );
-        self.memory.set_tooltip_text(Some(&memory_hint));
+        self.memory.update(
+            &format!("RAM {memory_usage}"),
+            &memory_usage,
+            "rail-memory-symbolic",
+            Some(&memory_hint),
+        );
 
-        let volume = match state.audio {
-            Some(audio) if audio.muted => "Muted".into(),
-            Some(audio) => format!("Vol {}%", audio.level),
-            None => "Vol —".into(),
-        };
-        self.volume.set_label(&volume);
-        self.network.set_label(
-            state
+        if state.audio.is_some_and(|audio| audio.muted) {
+            self.volume
+                .update("Muted", "", "rail-volume-muted-symbolic", None);
+        } else {
+            let volume = percentage(state.audio.map(|audio| audio.level));
+            self.volume.update(
+                &format!("Vol {volume}"),
+                &volume,
+                "rail-volume-symbolic",
+                None,
+            );
+        }
+        self.update_network(state.network.as_ref());
+        self.update_bluetooth(state.bluetooth.as_ref());
+    }
+
+    fn update_network(&self, network: Option<&Network>) {
+        let details = Some(network.map_or("Network data unavailable", |network| &network.details));
+        match network.map(|network| network.link) {
+            Some(NetworkLink::Wifi(Some(signal))) => {
+                let signal = format!("{signal}%");
+                self.network.update(
+                    &format!("Wi-Fi {signal}"),
+                    &signal,
+                    "rail-wifi-symbolic",
+                    details,
+                );
+            }
+            Some(NetworkLink::Wifi(None)) => {
+                self.network
+                    .update("Wi-Fi", "", "rail-wifi-symbolic", details)
+            }
+            Some(NetworkLink::Ethernet) => {
+                self.network
+                    .update("Ethernet", "", "rail-ethernet-symbolic", details)
+            }
+            Some(NetworkLink::Offline) => {
+                self.network
+                    .update("Offline", "", "rail-network-offline-symbolic", details)
+            }
+            Some(NetworkLink::Other) => {
+                self.network
+                    .update("Network", "", "rail-network-symbolic", details)
+            }
+            None => self
                 .network
-                .as_ref()
-                .map_or("Network —", |network| &network.label),
-        );
-        self.network.set_tooltip_text(Some(
-            state
-                .network
-                .as_ref()
-                .map_or("Network data unavailable", |network| &network.details),
-        ));
-        self.bluetooth.set_label(
-            state
-                .bluetooth
-                .as_ref()
-                .map_or("Bluetooth —", |bluetooth| &bluetooth.label),
-        );
-        self.bluetooth.set_tooltip_text(Some(
-            state
-                .bluetooth
-                .as_ref()
-                .map_or("Bluetooth data unavailable", |bluetooth| &bluetooth.details),
-        ));
+                .update("Network —", "—", "rail-network-offline-symbolic", details),
+        }
+    }
+
+    fn update_bluetooth(&self, bluetooth: Option<&Bluetooth>) {
+        let details =
+            Some(bluetooth.map_or("Bluetooth data unavailable", |bluetooth| &bluetooth.details));
+        match bluetooth.map(|bluetooth| bluetooth.status) {
+            Some(BluetoothStatus::On(0)) => {
+                self.bluetooth
+                    .update("Bluetooth", "", "rail-bluetooth-symbolic", details)
+            }
+            Some(BluetoothStatus::On(count)) => {
+                let count = count.to_string();
+                self.bluetooth.update(
+                    &format!("Bluetooth {count}"),
+                    &count,
+                    "rail-bluetooth-symbolic",
+                    details,
+                );
+            }
+            Some(BluetoothStatus::Off) => {
+                self.bluetooth
+                    .update("Bluetooth off", "", "rail-bluetooth-off-symbolic", details)
+            }
+            Some(BluetoothStatus::NoAdapter) | None => {
+                self.bluetooth
+                    .update("Bluetooth —", "—", "rail-bluetooth-off-symbolic", details)
+            }
+        }
     }
 
     fn update_tray(&self, panel: &Rc<Panel>, tray: Option<&tray::Tray>) {
@@ -841,14 +900,71 @@ fn calendar_button(panel: &Rc<Panel>, clock: &gtk::Label) -> gtk::MenuButton {
         .build()
 }
 
-fn launch_button(label: &str, target: Launch) -> gtk::Button {
-    let button = flat_button(label);
-    button.connect_clicked(move |_| {
-        if let Err(error) = target.run() {
-            eprintln!("rail: open {target:?}. {error}");
-        }
-    });
-    button
+struct Indicator {
+    widget: gtk::Widget,
+    text: gtk::Label,
+    icon: Option<gtk::Image>,
+}
+
+impl Indicator {
+    fn new(config: &Config, module: Module, name: &str, icon_name: &str) -> Self {
+        let content = row(4);
+        let icon = config.icons_for(module).then(|| {
+            let icon = gtk::Image::from_icon_name(icon_name);
+            icon.set_pixel_size(16);
+            content.append(&icon);
+            icon
+        });
+        let text = label(name);
+        content.append(&text);
+
+        let action = match config.on_click(module) {
+            Some(ClickAction::Command(argv)) => Some(Launch::Command(argv.clone())),
+            Some(ClickAction::Disabled) => None,
+            None => match module {
+                Module::Sysinfo => Some(Launch::Monitor),
+                Module::Volume => Some(Launch::Mixer),
+                Module::Session => Some(Launch::Session),
+                _ => None,
+            },
+        };
+        let widget = if let Some(action) = action {
+            let button = gtk::Button::builder().child(&content).build();
+            button.add_css_class("flat");
+            let name = name.to_owned();
+            button.connect_clicked(move |_| {
+                if let Err(error) = action.run() {
+                    eprintln!("rail: open {name}. {error}");
+                }
+            });
+            button.upcast()
+        } else {
+            content.upcast()
+        };
+        let indicator = Self { widget, text, icon };
+        indicator.update(name, "", icon_name, None);
+        indicator
+    }
+
+    fn update(&self, text: &str, compact: &str, icon_name: &str, details: Option<&str>) {
+        let visible = if let Some(icon) = &self.icon {
+            if icon.icon_name().as_deref() != Some(icon_name) {
+                icon.set_icon_name(Some(icon_name));
+            }
+            compact
+        } else {
+            text
+        };
+        self.text.set_text(visible);
+        self.text.set_visible(!visible.is_empty());
+        self.widget.set_tooltip_text(details.or(Some(text)));
+        self.widget
+            .update_property(&[gtk::accessible::Property::Label(text)]);
+    }
+}
+
+fn percentage(percent: Option<impl std::fmt::Display>) -> String {
+    percent.map_or_else(|| "—".into(), |percent| format!("{percent}%"))
 }
 
 fn on_button(widget: &impl IsA<gtk::Widget>, button: u32, action: impl Fn() + 'static) {

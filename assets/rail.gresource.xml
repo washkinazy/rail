@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/washkinazy/rail/icons/scalable/status">
+    <file alias="rail-bluetooth-symbolic.svg">icons/bluetooth.svg</file>
+    <file alias="rail-bluetooth-off-symbolic.svg">icons/bluetooth-off.svg</file>
+    <file alias="rail-cpu-symbolic.svg">icons/cpu.svg</file>
+    <file alias="rail-ethernet-symbolic.svg">icons/ethernet.svg</file>
+    <file alias="rail-memory-symbolic.svg">icons/memory.svg</file>
+    <file alias="rail-network-symbolic.svg">icons/network.svg</file>
+    <file alias="rail-network-offline-symbolic.svg">icons/network-offline.svg</file>
+    <file alias="rail-session-symbolic.svg">icons/session.svg</file>
+    <file alias="rail-volume-symbolic.svg">icons/volume.svg</file>
+    <file alias="rail-volume-muted-symbolic.svg">icons/volume-muted.svg</file>
+    <file alias="rail-wifi-symbolic.svg">icons/wifi.svg</file>
+  </gresource>
+</gresources>

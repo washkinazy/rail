@@ -45,15 +45,16 @@ pub async fn command(program: &str, args: &[&str]) -> Result<String> {
     String::from_utf8(output.stdout).with_context(|| format!("read {program} output"))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Launch {
     Monitor,
     Mixer,
     Session,
+    Command(Vec<String>),
 }
 
 impl Launch {
-    pub fn run(self) -> io::Result<()> {
+    pub fn run(&self) -> io::Result<()> {
         let mut command = match self {
             Self::Monitor => {
                 let mut command = std::process::Command::new("kitty");
@@ -64,6 +65,19 @@ impl Launch {
             Self::Session => std::process::Command::new(
                 home_script("session-menu").ok_or(io::ErrorKind::NotFound)?,
             ),
+            Self::Command(argv) => {
+                let (program, args) = argv.split_first().ok_or(io::ErrorKind::InvalidInput)?;
+                let program = match program.strip_prefix("~/") {
+                    Some(relative) => {
+                        PathBuf::from(env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?)
+                            .join(relative.trim_start_matches('/'))
+                    }
+                    None => PathBuf::from(program),
+                };
+                let mut command = std::process::Command::new(program);
+                command.args(args);
+                command
+            }
         };
         let mut child = command
             .stdin(Stdio::null())
@@ -398,8 +412,16 @@ pub struct Metrics {
 
 #[derive(Clone, Debug)]
 pub struct Network {
-    pub label: String,
+    pub link: NetworkLink,
     pub details: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum NetworkLink {
+    Offline,
+    Ethernet,
+    Wifi(Option<u8>),
+    Other,
 }
 
 #[derive(Clone, Debug)]
@@ -487,7 +509,7 @@ async fn network() -> Option<Network> {
     };
     let Some((device, gateway)) = primary else {
         return Some(Network {
-            label: "Offline".into(),
+            link: NetworkLink::Offline,
             details: "No default network route".into(),
         });
     };
@@ -537,21 +559,19 @@ async fn network() -> Option<Network> {
     } else {
         None
     };
-    let label = if let Some(signal) = signal {
-        format!("Wi-Fi {signal}%")
-    } else if wifi {
-        "Wi-Fi".into()
+    let link = if wifi {
+        NetworkLink::Wifi(signal)
     } else if connection_type == Some("ethernet") {
-        "Ethernet".into()
+        NetworkLink::Ethernet
     } else {
-        "Network".into()
+        NetworkLink::Other
     };
     let details = [name, Some(interface), gateway.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join("\n");
-    Some(Network { label, details })
+    Some(Network { link, details })
 }
 
 fn route_interface(routes: &str) -> Option<(String, Option<String>)> {

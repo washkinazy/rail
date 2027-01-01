@@ -3,6 +3,7 @@
 mod backend;
 mod bluetooth;
 mod config;
+mod icons;
 mod panel;
 mod tray;
 
