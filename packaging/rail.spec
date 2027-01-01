@@ -16,6 +16,7 @@ BuildRequires:  gcc
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  gtk4-devel
 BuildRequires:  gtk4-layer-shell-devel
+BuildRequires:  systemd-rpm-macros
 Requires:       wireplumber
 Requires:       pulseaudio-utils
 Requires:       pipewire-utils
@@ -43,8 +44,20 @@ test "$(target/release/%{name} --version)" = "%{name} %{version}"
 
 %install
 install -Dm755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
+install -Dm644 packaging/rail.service %{buildroot}%{_userunitdir}/rail.service
+sed -i 's|%%h/.local/bin/|%{_bindir}/|' %{buildroot}%{_userunitdir}/rail.service
+
+%post
+%systemd_user_post rail.service
+
+%preun
+%systemd_user_preun rail.service
+
+%postun
+%systemd_user_postun rail.service
 
 %files
 %license LICENSE
 %doc README.md CHANGELOG.md
 %{_bindir}/%{name}
+%{_userunitdir}/rail.service

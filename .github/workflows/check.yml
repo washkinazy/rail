@@ -96,10 +96,13 @@ jobs:
         run: |
           install_dir=$(mktemp -d target/install.XXXXXX)
           export RAIL_BIN_DIR="$PWD/$install_dir"
+          export RAIL_UNIT_DIR="$RAIL_BIN_DIR/units"
           just install
           test "$(just _container "/workspace/$install_dir/rail" --version)" = "rail $(cat VERSION)"
+          grep -F "\"$RAIL_BIN_DIR/rail\" daemon" "$RAIL_UNIT_DIR/rail.service"
           just uninstall
           test ! -e "$RAIL_BIN_DIR/rail"
+          test ! -e "$RAIL_UNIT_DIR/rail.service"
       - name: Check package version
         run: just _container python3 scripts/check-version.py
       - name: Build and test RPM from this checkout
@@ -116,7 +119,7 @@ jobs:
     container: registry.fedoraproject.org/fedora:45
     steps:
       - name: Install release validation tools
-        run: dnf install -y git nodejs npm python3 rpm-build
+        run: dnf install -y git nodejs npm python3 rpm-build systemd-rpm-macros
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
