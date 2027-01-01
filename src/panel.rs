@@ -201,13 +201,10 @@ fn install_css(display: &gdk::Display) {
              padding: 3px 5px;
              border-radius: 4px;
          }
-         .rail-panel button.rail-indicator {
+         .rail-panel button.rail-indicator,
+         .rail-panel .rail-tray > button {
              padding-left: 3px;
              padding-right: 3px;
-         }
-         .rail-panel .rail-tray > button {
-             padding-left: 2px;
-             padding-right: 2px;
          }",
     );
     gtk::style_context_add_provider_for_display(
@@ -554,7 +551,7 @@ impl Bar {
             "Bluetooth",
             "rail-bluetooth-symbolic",
         );
-        let tray = row(1);
+        let tray = row(2);
         tray.add_css_class("rail-tray");
         let session = Indicator::new(config, Module::Session, "Session", "rail-session-symbolic");
 
