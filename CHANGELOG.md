@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/washkinazy/rail/compare/v0.8.0...v0.8.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* resolve themed and oversized tray icons ([#31](https://github.com/washkinazy/rail/issues/31)) ([f64407c](https://github.com/washkinazy/rail/commit/f64407cbd6e01a8d16c95eda940a747473b34fad))
+
 ## [0.8.0](https://github.com/washkinazy/rail/compare/v0.7.0...v0.8.0) (2027-01-01)
 
 
