@@ -169,7 +169,7 @@ Theme selection and panel position are tracked in [TODO.md](TODO.md).
 ## Fedora RPM
 
 ```sh
-sudo dnf copr enable washkinazy/vShell
+sudo dnf copr enable washkinazy/wayland-utils
 sudo dnf install rail
 ```
 
