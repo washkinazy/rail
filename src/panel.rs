@@ -24,6 +24,7 @@ use crate::{
 };
 
 const BAR_HEIGHT: i32 = 34;
+const WORKSPACE_WIDTH: i32 = 30;
 const NAME: &str = "rail";
 
 #[derive(Default)]
@@ -212,9 +213,13 @@ fn install_css(display: &gdk::Display) {
              padding-right: 3px;
          }
          .rail-panel button.rail-workspace {
-             min-width: 2em;
              padding-left: 2px;
              padding-right: 2px;
+             border-left-width: 1px;
+             border-right-width: 1px;
+         }
+         .rail-panel button.rail-workspace label {
+             font-feature-settings: \"tnum\" 1;
          }
          .rail-privacy-icon {
              padding: 2px 5px;
@@ -839,10 +844,13 @@ impl Bar {
             );
             let text = label(&value);
             text.set_single_line_mode(true);
-            // Let the button's CSS set the width instead of the label's length.
+            // Keep long labels inside the button's requested width.
             text.set_max_width_chars(1);
             text.set_xalign(0.5);
-            let button = gtk::Button::builder().child(&text).build();
+            let button = gtk::Button::builder()
+                .width_request(WORKSPACE_WIDTH)
+                .child(&text)
+                .build();
             button.add_css_class("rail-workspace");
             let identity = match workspace.name.as_deref().filter(|name| !name.is_empty()) {
                 Some(name) => format!("Workspace {}: {name}", workspace.index),
