@@ -2,7 +2,7 @@
 
 Name:           rail
 # x-release-please-start-version
-Version:        0.8.4
+Version:        0.9.0
 # x-release-please-end
 Release:        1%{?dist}
 Summary:        GTK status panel for Wayland

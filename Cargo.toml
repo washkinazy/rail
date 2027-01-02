@@ -1,7 +1,7 @@
 [package]
 license = "MIT"
 name = "rail"
-version = "0.8.4"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.89"
 description = "GTK status panel for Wayland"

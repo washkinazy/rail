@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/washkinazy/rail/compare/v0.8.4...v0.9.0) (2027-01-02)
+
+
+### Features
+
+* support workspaces on Umbriel and Hyprland ([#40](https://github.com/washkinazy/rail/issues/40)) ([721d1a3](https://github.com/washkinazy/rail/commit/721d1a3fbbb36c5692dc863a4261b1c95cf85cff))
+
 ## [0.8.4](https://github.com/washkinazy/rail/compare/v0.8.3...v0.8.4) (2027-01-02)
 
 
