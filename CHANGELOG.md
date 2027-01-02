@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.4](https://github.com/washkinazy/rail/compare/v0.8.3...v0.8.4) (2027-01-02)
+
+
+### Bug Fixes
+
+* add Rail privacy indicators and address audit findings ([#38](https://github.com/washkinazy/rail/issues/38)) ([b548431](https://github.com/washkinazy/rail/commit/b548431d9ace26203aac34eb90d700add3fcc2c5))
+
 ## [0.8.3](https://github.com/washkinazy/rail/compare/v0.8.2...v0.8.3) (2027-01-01)
 
 
