@@ -24,6 +24,7 @@ use crate::{
 };
 
 const BAR_HEIGHT: i32 = 34;
+const WORKSPACE_WIDTH: i32 = 30;
 const NAME: &str = "rail";
 
 #[derive(Default)]
@@ -210,6 +211,15 @@ fn install_css(display: &gdk::Display) {
          .rail-panel .rail-tray > button {
              padding-left: 3px;
              padding-right: 3px;
+         }
+         .rail-panel button.rail-workspace {
+             padding-left: 2px;
+             padding-right: 2px;
+             border-left-width: 1px;
+             border-right-width: 1px;
+         }
+         .rail-panel button.rail-workspace label {
+             font-feature-settings: \"tnum\" 1;
          }
          .rail-privacy-icon {
              padding: 2px 5px;
@@ -706,6 +716,7 @@ impl Bar {
             window.set_anchor(edge, true);
         }
         let workspaces = row(2);
+        workspaces.set_homogeneous(true);
         let weak = Rc::downgrade(panel);
         let output = monitor.clone();
         on_scroll(&workspaces, move |direction| {
@@ -826,14 +837,21 @@ impl Bar {
     fn update_workspaces(&self, panel: &Panel, state: &State) {
         empty(&self.workspaces);
         for workspace in workspace_strip(&self.monitor, state) {
-            let label = panel.config.workspaces.label(
+            let value = panel.config.workspaces.label(
                 workspace.index,
                 workspace.name.as_deref(),
                 workspace.active,
             );
-            let text = gtk::Label::new(Some(&label));
+            let text = label(&value);
             text.set_single_line_mode(true);
-            let button = gtk::Button::builder().child(&text).build();
+            // Keep long labels inside the button's requested width.
+            text.set_max_width_chars(1);
+            text.set_xalign(0.5);
+            let button = gtk::Button::builder()
+                .width_request(WORKSPACE_WIDTH)
+                .child(&text)
+                .build();
+            button.add_css_class("rail-workspace");
             let identity = match workspace.name.as_deref().filter(|name| !name.is_empty()) {
                 Some(name) => format!("Workspace {}: {name}", workspace.index),
                 None => format!("Workspace {}", workspace.index),
@@ -843,7 +861,13 @@ impl Bar {
             } else {
                 identity
             };
-            button.set_tooltip_text(Some(&hint));
+            let tooltip = panel
+                .config
+                .workspaces
+                .custom_label(workspace.index)
+                .filter(|label| Some(*label) != workspace.name.as_deref())
+                .map(|label| format!("{hint}\n{label}"));
+            button.set_tooltip_text(Some(tooltip.as_deref().unwrap_or(&hint)));
             button.update_property(&[gtk::accessible::Property::Label(&hint)]);
             if !workspace.active {
                 button.add_css_class("flat");
