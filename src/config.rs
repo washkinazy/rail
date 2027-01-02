@@ -324,12 +324,16 @@ impl WorkspaceLabels {
         Ok(labels)
     }
 
-    pub fn label(&self, index: usize, name: Option<&str>, active: bool) -> String {
-        if let Some(label) = u8::try_from(index)
+    pub fn custom_label(&self, index: usize) -> Option<&str> {
+        u8::try_from(index)
             .ok()
             .and_then(|index| self.labels.get(&index))
-        {
-            return label.clone();
+            .map(String::as_str)
+    }
+
+    pub fn label(&self, index: usize, name: Option<&str>, active: bool) -> String {
+        if let Some(label) = self.custom_label(index) {
+            return label.into();
         }
         match self.style {
             WorkspaceStyle::Names => name
