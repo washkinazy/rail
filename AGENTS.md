@@ -5,8 +5,8 @@ for scope and behavior. Follow Vigil's branch, review, and validation pattern.
 
 - Keep application code here and session startup and personal preferences in
   the dotfiles repository. Preserve unrelated work.
-- For the local prototype, use `just install` to install to `~/.local/bin/rail`.
-  Add Fedora RPM and COPR publishing when the suite is ready for packaging.
+- Use `just install` for the local binary and user service. Release Please
+  verifies each release tag and submits its source commit to Fedora COPR.
 - Do not select a license or claim compatibility with untested compositors.
 
 ## Branch and review workflow
@@ -25,7 +25,7 @@ for scope and behavior. Follow Vigil's branch, review, and validation pattern.
    advances, update the branch and rerun validation. Confirm the merge and sync
    local `main` before calling the PR complete.
 
-The main ruleset requires the `CI` check. Markdown-only changes run a
+The main ruleset requires the `CI` check. Documentation-only changes run a
 lightweight gate and skip builds, tests, and Release Please. Mixed changes
 retain normal validation. Owner-authored PRs and Cargo-only Dependabot PRs
 can auto-merge after validation. Release Please owns version bumps.
@@ -54,9 +54,8 @@ cargo build --workspace --locked --offline
 cargo doc --workspace --no-deps --locked --offline
 ```
 
-- Report missing tools, unavailable dependencies, and blocked checks. Run
-  `cargo audit --deny unsound --deny yanked` after dependency updates. Keep
-  RustSec auditing in CI when the hosted workflow is added.
+- Report missing tools, unavailable dependencies, and blocked checks.
+  Dependabot handles dependency advisory updates.
 - Test workspace and output changes in an isolated compositor. Verify tray
   registration and audio against private services or fixtures. Preserve the
   live session's settings during testing.

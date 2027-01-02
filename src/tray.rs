@@ -1,19 +1,19 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     future::poll_fn,
     io::{Cursor, Read},
     path::Path,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use tokio::{
-    sync::{Notify, mpsc::Sender, watch},
+    sync::{Notify, Semaphore, mpsc::Sender, watch},
     task::JoinSet,
-    time::Instant,
+    time::{Instant, timeout, timeout_at},
 };
 use zbus::{
     Connection, MatchRule, MessageStream, OwnedVariant, Proxy,
@@ -30,6 +30,17 @@ const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
+const MAX_ITEMS: usize = 128;
+const MAX_ITEMS_PER_OWNER: usize = 8;
+const MAX_HOSTS: usize = 64;
+const MAX_PARALLEL_PROBES: usize = 16;
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const OWNER_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
+// Leave room for every batch even if some item connections never reply.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(5);
+
+type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
+type Tooltip = (String, Pixmaps, String, String);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId {
@@ -49,6 +60,10 @@ impl ItemId {
             name: name.to_owned(),
             path,
         })
+    }
+
+    fn identifier(&self) -> String {
+        format!("{}{}", self.name, self.path)
     }
 }
 
@@ -106,8 +121,9 @@ pub enum Toggle {
 
 #[derive(Default)]
 struct Watcher {
-    items: BTreeSet<String>,
-    hosts: BTreeSet<String>,
+    // A declared service can disappear independently of the connection that registered it.
+    items: BTreeMap<ItemId, String>,
+    hosts: BTreeMap<String, String>,
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
@@ -115,53 +131,72 @@ impl Watcher {
     async fn register_status_notifier_item(
         &mut self,
         service: &str,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
+        let sender = header
+            .sender()
+            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("missing sender".into()))?
+            .as_str();
         let identifier = if service.starts_with('/') {
-            let sender = header
-                .sender()
-                .ok_or_else(|| zbus::fdo::Error::InvalidArgs("missing sender".into()))?;
             format!("{sender}{service}")
-        } else if service.contains('/') {
-            service.to_owned()
         } else {
-            format!("{service}/StatusNotifierItem")
+            service.to_owned()
         };
-        if ItemId::parse(&identifier).is_none() {
-            return Err(zbus::fdo::Error::InvalidArgs(
-                "invalid notifier item".into(),
+        let advertised = ItemId::parse(&identifier)
+            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("invalid notifier item".into()))?;
+        check_service_owner(connection, &advertised.name, sender).await?;
+        let id = ItemId {
+            name: sender.to_owned(),
+            path: advertised.path.clone(),
+        };
+        if self.items.contains_key(&id) {
+            return Ok(());
+        }
+        if self.items.len() >= MAX_ITEMS
+            || self.items.keys().filter(|item| item.name == sender).count() >= MAX_ITEMS_PER_OWNER
+        {
+            return Err(zbus::fdo::Error::LimitsExceeded(
+                "too many tray items".into(),
             ));
         }
-        if self.items.len() < 128 && self.items.insert(identifier.clone()) {
-            Self::status_notifier_item_registered(&emitter, &identifier).await?;
-            self.registered_status_notifier_items_changed(&emitter)
-                .await?;
-        }
+        self.items.insert(id, advertised.name.clone());
+        Self::status_notifier_item_registered(&emitter, &advertised.identifier()).await?;
+        self.registered_status_notifier_items_changed(&emitter)
+            .await?;
         Ok(())
     }
 
     async fn register_status_notifier_host(
         &mut self,
         service: &str,
+        #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
+        let sender = header
+            .sender()
+            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("missing sender".into()))?
+            .as_str();
         let name = if service.starts_with('/') {
-            header.sender().map(|name| name.as_str()).unwrap_or(service)
+            sender
         } else {
             service
         };
-        if BusName::try_from(name).is_err() {
-            return Err(zbus::fdo::Error::InvalidArgs(
-                "invalid notifier host".into(),
+        check_service_owner(connection, name, sender).await?;
+        if self.hosts.contains_key(sender) {
+            return Ok(());
+        }
+        if self.hosts.len() >= MAX_HOSTS {
+            return Err(zbus::fdo::Error::LimitsExceeded(
+                "too many tray hosts".into(),
             ));
         }
-        if self.hosts.len() < 64 && self.hosts.insert(name.into()) {
-            Self::status_notifier_host_registered(&emitter).await?;
-            self.is_status_notifier_host_registered_changed(&emitter)
-                .await?;
-        }
+        self.hosts.insert(sender.to_owned(), name.to_owned());
+        Self::status_notifier_host_registered(&emitter).await?;
+        self.is_status_notifier_host_registered_changed(&emitter)
+            .await?;
         Ok(())
     }
 
@@ -177,7 +212,10 @@ impl Watcher {
 
     #[zbus(property)]
     fn registered_status_notifier_items(&self) -> Vec<String> {
-        self.items.iter().cloned().collect()
+        self.items
+            .iter()
+            .map(|(id, service)| format!("{service}{}", id.path))
+            .collect()
     }
 
     #[zbus(signal)]
@@ -196,6 +234,79 @@ impl Watcher {
     async fn status_notifier_host_registered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
+async fn check_service_owner(
+    connection: &Connection,
+    service: &str,
+    sender: &str,
+) -> zbus::fdo::Result<()> {
+    let name = BusName::try_from(service)
+        .map_err(|_| zbus::fdo::Error::InvalidArgs("invalid notifier service".into()))?;
+    if service == sender {
+        return Ok(());
+    }
+    let owner = DBusProxy::new(connection)
+        .await?
+        .get_name_owner(name)
+        .await?;
+    if owner.as_str() != sender {
+        return Err(zbus::fdo::Error::AccessDenied(
+            "notifier service must belong to the caller".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn watch_owners(
+    connection: Connection,
+    mut signals: MessageStream,
+    wake: Arc<Notify>,
+) -> Result<()> {
+    let local = connection
+        .object_server()
+        .interface::<_, Watcher>(WATCHER_PATH)
+        .await?;
+    while let Some(signal) = poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await {
+        let signal = signal?;
+        let body = signal.body();
+        let (name, old, new): (&str, &str, &str) = body.deserialize()?;
+        if name == WATCHER {
+            wake.notify_one();
+        }
+        if old.is_empty() || old == new {
+            continue;
+        }
+        let mut state = local.get_mut().await;
+        let mut removed = Vec::new();
+        state.items.retain(|id, service| {
+            if id.name == old && (id.name == name || service == name) {
+                removed.push(format!("{service}{}", id.path));
+                return false;
+            }
+            true
+        });
+        let had_hosts = !state.hosts.is_empty();
+        state
+            .hosts
+            .retain(|owner, service| owner != old || (owner != name && service != name));
+        if had_hosts && state.hosts.is_empty() {
+            state
+                .is_status_notifier_host_registered_changed(local.signal_emitter())
+                .await?;
+        }
+        if !removed.is_empty() {
+            for identifier in removed {
+                Watcher::status_notifier_item_unregistered(local.signal_emitter(), &identifier)
+                    .await?;
+            }
+            state
+                .registered_status_notifier_items_changed(local.signal_emitter())
+                .await?;
+            wake.notify_one();
+        }
+    }
+    Ok(())
+}
+
 pub async fn events(tx: Sender<Message>) {
     loop {
         {
@@ -209,6 +320,22 @@ pub async fn events(tx: Sender<Message>) {
                 let dbus = DBusProxy::new(&connection).await?;
                 let mut signal_tasks = JoinSet::new();
                 let wake = Arc::new(Notify::new());
+                let owner_signals = MatchRule::builder()
+                    .msg_type(Type::Signal)
+                    .sender("org.freedesktop.DBus")
+                    .interface("org.freedesktop.DBus")
+                    .member("NameOwnerChanged")
+                    .build()?;
+                let signals = MessageStream::for_match_rule(owner_signals, &connection, None).await?;
+                let owner_connection = connection.clone();
+                let owner_wake = wake.clone();
+                signal_tasks.spawn(async move {
+                    let _ = watch_owners(owner_connection, signals, owner_wake).await;
+                });
+                let local = connection
+                    .object_server()
+                    .interface::<_, Watcher>(WATCHER_PATH)
+                    .await?;
                 let (registered, registered_rx) = watch::channel(Vec::new());
                 let item_signals = MatchRule::builder()
                     .msg_type(Type::Signal)
@@ -222,7 +349,7 @@ pub async fn events(tx: Sender<Message>) {
                 }
                 let my_name = connection.unique_name().context("get notifier host name")?;
                 let mut last_owner = None;
-                let mut icons = FileIcons::default();
+                let icons = Arc::new(Mutex::new(FileIcons::default()));
                 loop {
                     let name = BusName::try_from(WATCHER)?;
                     if !dbus.name_has_owner(name.clone()).await? {
@@ -241,58 +368,28 @@ pub async fn events(tx: Sender<Message>) {
                     }
                     let own_watcher = owner.as_str() == my_name.as_str();
                     last_owner = Some(owner.clone());
-                    let identifiers: Vec<String> = watcher
-                        .get_property("RegisteredStatusNotifierItems")
-                        .await?;
-                    let mut candidates = Vec::new();
-                    let mut sources = Vec::new();
-                    let mut absent = Vec::new();
-                    for identifier in identifiers.into_iter().take(48) {
-                        let Some(id) = ItemId::parse(&identifier) else {
-                            continue;
-                        };
-                        let owner = match dbus
-                            .get_name_owner(BusName::try_from(id.name.as_str())?)
+                    let candidates = if own_watcher {
+                        let mut candidates: Vec<_> = local
+                            .get()
                             .await
-                        {
-                            Ok(owner) => owner,
-                            Err(zbus::fdo::Error::NameHasNoOwner(_)) => {
-                                if own_watcher {
-                                    absent.push(identifier);
-                                }
-                                continue;
-                            }
-                            Err(error) => return Err(error.into()),
-                        };
-                        sources.push((owner.as_str().to_owned(), id.path.clone()));
-                        candidates.push(id);
-                    }
-                    registered.send_replace(sources);
-                    let mut items = Vec::new();
-                    for id in candidates {
-                        if let Ok(Some(item)) = read_item(&connection, id, &mut icons).await {
-                            items.push(item);
-                        }
-                    }
-                    if !absent.is_empty() {
-                        let local = connection
-                            .object_server()
-                            .interface::<_, Watcher>(WATCHER_PATH)
+                            .items
+                            .iter()
+                            .map(|(id, service)| (id.clone(), service.clone()))
+                            .collect();
+                        candidates.sort_unstable_by(|(left, left_service), (right, right_service)| {
+                            (left_service, &left.path).cmp(&(right_service, &right.path))
+                        });
+                        candidates
+                    } else {
+                        let identifiers: Vec<String> = watcher
+                            .get_property("RegisteredStatusNotifierItems")
                             .await?;
-                        let mut state = local.get_mut().await;
-                        for identifier in absent {
-                            if state.items.remove(&identifier) {
-                                Watcher::status_notifier_item_unregistered(
-                                    local.signal_emitter(),
-                                    &identifier,
-                                )
-                                .await?;
-                            }
-                        }
-                        state
-                            .registered_status_notifier_items_changed(local.signal_emitter())
-                            .await?;
-                    }
+                        external_candidates(&dbus, identifiers).await
+                    };
+                    registered.send_replace(
+                        candidates.iter().map(|(id, _)| id.clone()).collect()
+                    );
+                    let items = probe_items(&connection, candidates, &icons).await;
                     tx.send(Message::Tray(Some(Tray {
                         connection: connection.clone(),
                         items,
@@ -304,6 +401,7 @@ pub async fn events(tx: Sender<Message>) {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                         _ = wake.notified() => tokio::time::sleep_until(earliest).await,
+                        _ = signal_tasks.join_next() => anyhow::bail!("tray D-Bus signal listener stopped"),
                     }
                 }
             }
@@ -316,9 +414,78 @@ pub async fn events(tx: Sender<Message>) {
     }
 }
 
+async fn external_candidates(
+    dbus: &DBusProxy<'_>,
+    identifiers: Vec<String>,
+) -> Vec<(ItemId, String)> {
+    let deadline = Instant::now() + OWNER_LOOKUP_TIMEOUT;
+    let mut aliases = HashMap::new();
+    let mut counts = HashMap::new();
+    let mut seen = BTreeSet::new();
+    let mut candidates = Vec::new();
+    for mut id in identifiers
+        .into_iter()
+        .take(MAX_ITEMS)
+        .filter_map(|s| ItemId::parse(&s))
+    {
+        let service = id.name.clone();
+        let owner = if let Some(cached) = aliases.get(&service) {
+            cached
+        } else {
+            let Ok(name) = BusName::try_from(service.as_str()) else {
+                continue;
+            };
+            let Ok(owner) = timeout_at(deadline, dbus.get_name_owner(name)).await else {
+                break;
+            };
+            let owner = owner.ok().map(|name| name.to_string());
+            aliases.entry(service.clone()).or_insert(owner)
+        };
+        let Some(owner) = owner else { continue };
+        id.name.clone_from(owner);
+        let count = counts.entry(id.name.clone()).or_insert(0);
+        if *count < MAX_ITEMS_PER_OWNER && seen.insert(id.clone()) {
+            *count += 1;
+            candidates.push((id, service));
+        }
+    }
+    candidates
+}
+
+async fn probe_items(
+    connection: &Connection,
+    candidates: Vec<(ItemId, String)>,
+    icons: &Arc<Mutex<FileIcons>>,
+) -> Vec<Item> {
+    let permits = Arc::new(Semaphore::new(MAX_PARALLEL_PROBES));
+    let mut probes = JoinSet::new();
+    for (index, (id, service)) in candidates.into_iter().enumerate() {
+        let connection = connection.clone();
+        let icons = icons.clone();
+        let permits = permits.clone();
+        probes.spawn(async move {
+            let _permit = permits.acquire().await.ok()?;
+            let item = timeout(PROBE_TIMEOUT, read_item(&connection, id, &service, &icons))
+                .await
+                .ok()?
+                .ok()??;
+            Some((index, item))
+        });
+    }
+    let deadline = Instant::now() + SCAN_TIMEOUT;
+    let mut items = Vec::new();
+    while let Ok(Some(probe)) = timeout_at(deadline, probes.join_next()).await {
+        if let Ok(Some(item)) = probe {
+            items.push(item);
+        }
+    }
+    items.sort_unstable_by_key(|(index, _)| *index);
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
 async fn watch_item_signals(
     mut signals: MessageStream,
-    registered: watch::Receiver<Vec<(String, String)>>,
+    registered: watch::Receiver<Vec<ItemId>>,
     wake: Arc<Notify>,
 ) {
     while let Some(Ok(signal)) = poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await {
@@ -328,17 +495,29 @@ async fn watch_item_signals(
         else {
             continue;
         };
-        if matches!(
+        if item_signal_matches(
+            &registered.borrow(),
+            owner.as_str(),
+            path.as_str(),
             member.as_str(),
-            "NewTitle" | "NewIcon" | "NewAttentionIcon" | "NewStatus" | "NewIconThemePath"
-        ) && registered
-            .borrow()
-            .iter()
-            .any(|(name, item_path)| owner.as_str() == name && path.as_str() == item_path)
-        {
+        ) {
             wake.notify_one();
         }
     }
+}
+
+fn item_signal_matches(registered: &[ItemId], owner: &str, path: &str, member: &str) -> bool {
+    matches!(
+        member,
+        "NewTitle"
+            | "NewToolTip"
+            | "NewIcon"
+            | "NewAttentionIcon"
+            | "NewStatus"
+            | "NewIconThemePath"
+    ) && registered
+        .iter()
+        .any(|id| id.name == owner && id.path == path)
 }
 
 #[derive(Default)]
@@ -374,7 +553,8 @@ impl FileIcons {
 async fn read_item(
     connection: &Connection,
     id: ItemId,
-    icons: &mut FileIcons,
+    service: &str,
+    icons: &Mutex<FileIcons>,
 ) -> Result<Option<Item>> {
     let proxy = Proxy::new(connection, id.name.as_str(), id.path.as_str(), ITEM).await?;
     let status = proxy
@@ -399,12 +579,15 @@ async fn read_item(
         .await
         .unwrap_or_default();
     let custom_theme = proxy.get_property::<String>("IconThemePath").await.ok();
-    let mut icon = icons.get(&icon_name, custom_theme.as_deref());
+    let mut icon = icons
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(&icon_name, custom_theme.as_deref()));
     let mut themed_icon = None;
     if icon.is_none() {
         themed_icon = themed_name(&icon_name).map(str::to_owned);
         let pictures = proxy
-            .get_property::<Vec<(i32, i32, Vec<u8>)>>(if attention {
+            .get_property::<Pixmaps>(if attention {
                 "AttentionIconPixmap"
             } else {
                 "IconPixmap"
@@ -413,16 +596,14 @@ async fn read_item(
             .unwrap_or_default();
         icon = pixmap(pictures);
     }
-    let label = [title.as_str(), app_id.as_str(), id.name.as_str()]
-        .into_iter()
-        .find(|part| !part.trim().is_empty())
-        .unwrap_or("Tray item");
+    let tooltip = proxy.get_property::<Tooltip>("ToolTip").await.ok();
+    let label = item_label(
+        tooltip.as_ref().map_or("", |hint| &hint.2),
+        &title,
+        &app_id,
+        service,
+    );
     let is_menu = proxy.get_property("ItemIsMenu").await.unwrap_or(false);
-    let label = label
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(120)
-        .collect();
     Ok(Some(Item {
         label,
         id,
@@ -432,7 +613,36 @@ async fn read_item(
     }))
 }
 
-fn pixmap(pictures: Vec<(i32, i32, Vec<u8>)>) -> Option<Icon> {
+fn item_label(tooltip: &str, title: &str, app_id: &str, service: &str) -> String {
+    [tooltip, title, app_id, service]
+        .into_iter()
+        .filter(|part| !part.starts_with(':'))
+        .map(|part| {
+            // A status icon identifier sometimes appears in the title or app ID.
+            let marker = "_status_icon";
+            let label = part
+                .rsplit_once(marker)
+                .filter(|(_, suffix)| {
+                    suffix.is_empty()
+                        || suffix.strip_prefix('_').is_some_and(|instance| {
+                            !instance.is_empty()
+                                && instance.bytes().all(|byte| byte.is_ascii_digit())
+                        })
+                })
+                .map_or(part, |(name, _)| name);
+            label
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(120)
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+        .find(|part| !part.is_empty())
+        .unwrap_or_else(|| "Tray item".into())
+}
+
+fn pixmap(pictures: Pixmaps) -> Option<Icon> {
     const MAX_INPUT_SIDE: i32 = 512;
     const MAX_RASTER_SIDE: i32 = 36;
     let (width, height, mut pixels) = pictures
@@ -785,11 +995,17 @@ mod tests {
     impl ExampleNotifier {
         #[zbus(property)]
         fn title(&self) -> &str {
-            if self.paused { "Paused" } else { "Automatic" }
+            "Fixture_status_icon_1"
         }
 
         #[zbus(property)]
-        fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        fn tool_tip(&self) -> Tooltip {
+            let label = if self.paused { "Paused" } else { "Automatic" };
+            (String::new(), Vec::new(), label.into(), String::new())
+        }
+
+        #[zbus(property)]
+        fn icon_pixmap(&self) -> Pixmaps {
             vec![(1, 1, vec![255, if self.paused { 255 } else { 0 }, 0, 0])]
         }
 
@@ -800,13 +1016,13 @@ mod tests {
             #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         ) -> zbus::fdo::Result<()> {
             self.paused = !self.paused;
-            Self::new_title(&emitter).await?;
+            Self::new_tool_tip(&emitter).await?;
             Self::new_icon(&emitter).await?;
             Ok(())
         }
 
         #[zbus(signal)]
-        async fn new_title(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+        async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
         #[zbus(signal)]
         async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -845,20 +1061,6 @@ mod tests {
             &[0, 0, 0, 255]
         );
 
-        let unrelated = Connection::session().await?;
-        unrelated
-            .emit_signal(None::<&str>, "/StatusNotifierItem", ITEM, "NewIcon", &())
-            .await?;
-        fixture
-            .emit_signal(None::<&str>, "/OtherItem", ITEM, "NewTitle", &())
-            .await?;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), receive.recv())
-                .await
-                .is_err(),
-            "an unrelated signal refreshed the tray"
-        );
-
         let clicked_at = Instant::now();
         click(&connection, initial, Click::Primary).await?;
         let (_, updated) =
@@ -869,6 +1071,45 @@ mod tests {
             &[255, 0, 0, 255]
         );
         eprintln!("Tray updated {:?} after activation", clicked_at.elapsed());
+        let mut unregistered = watcher
+            .receive_signal("StatusNotifierItemUnregistered")
+            .await?;
+        fixture.release_name(NAME).await?;
+        let notification = timeout(
+            Duration::from_secs(1),
+            poll_fn(|cx| Pin::new(&mut unregistered).poll_next(cx)),
+        )
+        .await?
+        .context("tray unregistration signal stream closed")?;
+        let body = notification.body();
+        assert_eq!(
+            body.deserialize::<String>()?,
+            format!("{NAME}/StatusNotifierItem")
+        );
+        timeout(Duration::from_secs(1), async {
+            loop {
+                if let Message::Tray(Some(tray)) =
+                    receive.recv().await.context("tray observer stopped")?
+                    && tray.items.is_empty()
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+
+        watcher
+            .call::<_, _, ()>("RegisterStatusNotifierItem", &("/StatusNotifierItem",))
+            .await?;
+        let (_, item) =
+            timeout(Duration::from_secs(5), next_item(&mut receive, "Paused")).await??;
+        assert_eq!(
+            item.id.name,
+            fixture
+                .unique_name()
+                .context("missing fixture name")?
+                .as_str()
+        );
         events.abort();
         Ok(())
     }
@@ -895,6 +1136,52 @@ mod tests {
         );
         assert_eq!(ItemId::parse(":1.6/Item7").unwrap().path, "/Item7");
         assert!(ItemId::parse("/Item7").is_none());
+    }
+
+    #[test]
+    fn refreshes_only_for_the_registered_item_and_supported_signals() {
+        let registered = [ItemId::parse(":1.6/StatusNotifierItem").unwrap()];
+        assert!(item_signal_matches(
+            &registered,
+            ":1.6",
+            "/StatusNotifierItem",
+            "NewToolTip"
+        ));
+        assert!(!item_signal_matches(
+            &registered,
+            ":1.7",
+            "/StatusNotifierItem",
+            "NewIcon"
+        ));
+        assert!(!item_signal_matches(
+            &registered,
+            ":1.6",
+            "/OtherItem",
+            "NewTitle"
+        ));
+        assert!(!item_signal_matches(
+            &registered,
+            ":1.6",
+            "/StatusNotifierItem",
+            "OtherSignal"
+        ));
+    }
+
+    #[test]
+    fn prefers_tooltip_titles_and_keeps_icon_identifiers_out_of_tray_labels() {
+        assert_eq!(
+            item_label(" Example App ", "Internal title", "example", "org.example"),
+            "Example App"
+        );
+        assert_eq!(
+            item_label("", "Bitwarden_status_icon_1", "", ":1.24"),
+            "Bitwarden"
+        );
+        assert_eq!(
+            item_label("", "\n", "App\0 Name", "org.example"),
+            "App Name"
+        );
+        assert_eq!(item_label("", "", "", ":1.24"), "Tray item");
     }
 
     #[test]

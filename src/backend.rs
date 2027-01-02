@@ -1,6 +1,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    env, fs,
+    future::{Future, ready},
+    io,
     path::PathBuf,
     process::Stdio,
     sync::Arc,
@@ -15,7 +17,7 @@ use tokio::{
     net::UnixStream,
     process::Command,
     sync::{Mutex, mpsc::Sender},
-    time::{interval, sleep, timeout},
+    time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
 use crate::Message;
@@ -432,32 +434,53 @@ pub struct Camera {
 
 pub async fn periodic(tx: Sender<Message>, metrics: bool, net: bool, capture: bool) {
     let mut counter = metrics.then(cpu_counters).flatten();
-    let mut cpu_timer = interval(Duration::from_secs(5));
-    let mut privacy_timer = interval(Duration::from_secs(2));
-    cpu_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    privacy_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            _ = cpu_timer.tick(), if metrics => {
-                let next = cpu_counters();
-                let cpu = counter.zip(next).and_then(|((old_idle, old_total), (idle, total))| {
+    tokio::join!(
+        poll(&tx, metrics, Duration::from_secs(5), || {
+            let next = cpu_counters();
+            let cpu = counter
+                .zip(next)
+                .and_then(|((old_idle, old_total), (idle, total))| {
                     let total = total.checked_sub(old_total)?;
                     let idle = idle.checked_sub(old_idle)?;
                     (total > 0).then(|| percent(total.saturating_sub(idle), total))
                 });
-                counter = next;
-                let metrics = Metrics { cpu, memory: memory() };
-                if tx.send(Message::Metrics(metrics)).await.is_err() { return; }
+            counter = next;
+            ready(Message::Metrics(Metrics {
+                cpu,
+                memory: memory(),
+            }))
+        }),
+        poll(&tx, net, Duration::from_secs(2), || async {
+            Message::Network(network().await)
+        }),
+        poll(&tx, capture, Duration::from_secs(2), || async {
+            Message::Camera(camera().await)
+        }),
+    );
+}
+
+async fn poll<F: Future<Output = Message>>(
+    tx: &Sender<Message>,
+    enabled: bool,
+    period: Duration,
+    mut sample: impl FnMut() -> F,
+) {
+    if !enabled {
+        return;
+    }
+    let mut timer = interval(period);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = tx.closed() => return,
+            result = async {
+                timer.tick().await;
+                tx.send(sample().await).await
+            } => {
+                if result.is_err() {
+                    return;
+                }
             }
-            _ = privacy_timer.tick(), if net || capture => {
-                let (network, camera) = tokio::join!(
-                    async { if net { network().await } else { None } },
-                    async { if capture { camera().await } else { None } },
-                );
-                if (net && tx.send(Message::Network(network)).await.is_err())
-                    || (capture && tx.send(Message::Camera(camera)).await.is_err()) { return; }
-            }
-            else => return,
         }
     }
 }
@@ -496,26 +519,22 @@ fn memory() -> Option<(u8, u64, u64)> {
 }
 
 async fn network() -> Option<Network> {
-    let routes = command("ip", &["-j", "route", "show", "default"])
-        .await
-        .ok()?;
-    let primary = match route_interface(&routes) {
-        Some(route) => Some(route),
-        None => command("ip", &["-j", "-6", "route", "show", "default"])
-            .await
-            .ok()
-            .as_deref()
-            .and_then(route_interface),
-    };
+    let primary = default_route(async |ipv6| {
+        let args: &[&str] = if ipv6 {
+            &["-j", "-6", "route", "show", "default"]
+        } else {
+            &["-j", "route", "show", "default"]
+        };
+        route_interface(&command("ip", args).await?)
+    })
+    .await
+    .ok()?;
     let Some((device, gateway)) = primary else {
         return Some(Network {
             link: NetworkLink::Offline,
             details: "No default network route".into(),
         });
     };
-    if device.is_empty() || device == "." || device == ".." || device.contains('/') {
-        return None;
-    }
     let path = PathBuf::from("/sys/class/net").join(&device);
     let interface = device.as_str();
     let connection = command(
@@ -574,16 +593,46 @@ async fn network() -> Option<Network> {
     Some(Network { link, details })
 }
 
-fn route_interface(routes: &str) -> Option<(String, Option<String>)> {
-    let routes: Vec<Value> = serde_json::from_str(routes).ok()?;
-    let route = routes
+type Route = (String, Option<String>);
+
+async fn default_route(
+    mut probe: impl AsyncFnMut(bool) -> Result<Option<Route>>,
+) -> Result<Option<Route>> {
+    let ipv4 = probe(false).await;
+    if matches!(ipv4, Ok(Some(_))) {
+        return ipv4;
+    }
+    match probe(true).await {
+        Ok(None) => ipv4,
+        ipv6 => ipv6,
+    }
+}
+
+fn route_interface(routes: &str) -> Result<Option<Route>> {
+    let routes: Vec<Value> = serde_json::from_str(routes).context("parse default routes")?;
+    if routes.is_empty() {
+        return Ok(None);
+    }
+    let (_, device, gateway) = routes
         .iter()
-        .filter(|route| route["dev"].is_string())
-        .min_by_key(|route| route["metric"].as_u64().unwrap_or(0))?;
-    Some((
-        route["dev"].as_str()?.to_owned(),
-        route["gateway"].as_str().map(str::to_owned),
-    ))
+        .filter_map(|route| {
+            let interface = route["dev"].as_str()?;
+            if interface.is_empty()
+                || matches!(interface, "." | "..")
+                || interface.chars().any(|ch| ch == '/' || ch.is_control())
+            {
+                return None;
+            }
+            let metric = route.get("metric").map_or(Some(0), Value::as_u64)?;
+            let gateway = match route.get("gateway") {
+                Some(value) => Some(value.as_str()?),
+                None => None,
+            };
+            Some((metric, interface, gateway))
+        })
+        .min_by_key(|(metric, _, _)| *metric)
+        .context("no usable network interface in default routes")?;
+    Ok(Some((device.to_owned(), gateway.map(str::to_owned))))
 }
 
 async fn camera() -> Option<Camera> {
@@ -659,8 +708,96 @@ mod tests {
         let routes =
             r#"[{"dev":"wlan0","metric":600},{"dev":"eth0","metric":100,"gateway":"192.0.2.1"}]"#;
         assert_eq!(
-            route_interface(routes),
+            route_interface(routes).unwrap(),
             Some(("eth0".into(), Some("192.0.2.1".into())))
         );
+    }
+
+    #[tokio::test]
+    async fn default_route_only_reports_no_route_when_both_queries_confirm_it() {
+        let ipv4 = r#"[{"dev":"eth0","gateway":"192.0.2.1"}]"#;
+        let ipv6 = r#"[{"dev":"wlan0","gateway":"2001:db8::1"}]"#;
+
+        let first = default_route(async |is_ipv6| {
+            assert!(!is_ipv6, "a usable IPv4 route needs no IPv6 fallback");
+            route_interface(ipv4)
+        })
+        .await
+        .unwrap();
+        assert_eq!(first, Some(("eth0".into(), Some("192.0.2.1".into()))));
+
+        for ipv4 in [Some("[]"), Some("not JSON"), None] {
+            let fallback = default_route(async |is_ipv6| {
+                if is_ipv6 {
+                    route_interface(ipv6)
+                } else {
+                    route_interface(ipv4.context("IPv4 probe failed")?)
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(fallback, Some(("wlan0".into(), Some("2001:db8::1".into()))));
+        }
+
+        assert_eq!(
+            default_route(async |_| route_interface("[]"))
+                .await
+                .unwrap(),
+            None
+        );
+        for invalid in [Some("not JSON"), Some(r#"[{"dev":42}]"#), None] {
+            for ipv6_failed in [false, true] {
+                let unavailable = default_route(async |is_ipv6| {
+                    if is_ipv6 == ipv6_failed {
+                        route_interface(invalid.context("route probe failed")?)
+                    } else {
+                        route_interface("[]")
+                    }
+                })
+                .await;
+                assert!(
+                    unavailable.is_err(),
+                    "{invalid:?} should make status unavailable"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_probe_does_not_block_metrics_or_other_probes() {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let task = tokio::spawn(async move {
+            let mut started = Some(started_tx);
+            let period = Duration::from_secs(60);
+            tokio::join!(
+                poll(&tx, true, period, || {
+                    started.take().unwrap().send(()).unwrap();
+                    std::future::pending()
+                }),
+                poll(&tx, true, period, || ready(Message::Network(None))),
+                poll(&tx, true, period, || ready(Message::Metrics(Metrics {
+                    cpu: Some(25),
+                    memory: None,
+                }))),
+                poll(&tx, false, period, || -> std::future::Ready<Message> {
+                    panic!("a disabled probe should not run")
+                }),
+            );
+        });
+        timeout(Duration::from_secs(2), async {
+            started_rx.await.unwrap();
+            let first = rx.recv().await.unwrap();
+            let second = rx.recv().await.unwrap();
+            assert!(matches!(
+                (first, second),
+                (Message::Metrics(_), Message::Network(None))
+                    | (Message::Network(None), Message::Metrics(_))
+            ));
+            drop(rx);
+            task.await.unwrap();
+        })
+        .await
+        .expect("a stalled probe blocked other pollers or shutdown");
     }
 }

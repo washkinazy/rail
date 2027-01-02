@@ -8,7 +8,7 @@ description = "Wayland status panel for Niri"
 
 [dependencies]
 anyhow = "1"
-chrono = "0.4"
+chrono = { package = "sad-chrono", version = "0.5.2" }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
 gtk4-layer-shell = "0.7"
 resvg = { version = "0.45", default-features = false }
