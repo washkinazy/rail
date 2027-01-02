@@ -9,7 +9,7 @@ See the [example configuration](../config.example.kdl).
 
 | Module | What it shows | Interaction and dependencies |
 | --- | --- | --- |
-| `workspaces` | Workspaces on the current output, with active and urgent states. Use names, numbers, circles, or custom labels. | Click a workspace to focus it or scroll to move to an adjacent workspace on that output. Uses Niri IPC. |
+| `workspaces` | Workspaces on the current output, with active and urgent states. Use names, numbers, circles, or custom labels. | Click a workspace to switch to it or scroll to move to an adjacent workspace on that output. See [Workspaces](#workspaces) for compositor support. |
 | `clock` | Local time and date using your `clock.format` [strftime format](https://docs.rs/chrono/latest/chrono/format/strftime/). | Click to open the calendar. Use the arrows to browse months. Click the clock again or click outside to dismiss it. |
 | `sysinfo` | CPU and RAM usage from Linux `/proc`. Hover over RAM to see used and total memory. An em dash means a reading is unavailable. | Click either value to open btop in Kitty by default. The readings work independently of those launchers. |
 | `volume` | Default output volume or muted state. | Scroll to adjust the level, right-click to toggle mute, or click to open `pavucontrol-qt` by default. Rail uses `wpctl` for audio control and `pactl` for mixer events. |
@@ -18,6 +18,24 @@ See the [example configuration](../config.example.kdl).
 | `privacy` | Separate icons for active microphone input, screen sharing or PipeWire video capture, and camera use. | Hover to see application names or camera details when available. Uses `pw-dump` for PipeWire streams and the optional `~/.local/bin/waybar-camera` helper for camera devices. |
 | `systray` | StatusNotifier items from desktop applications. Hover to see the application's label. | Click to activate an item or open its menu, middle-click for secondary activation, or right-click for its context menu. Actions depend on the application. Uses the session D-Bus. When Waybar already owns the watcher, Rail joins it as another tray host. |
 | `session` | A Session label or a power icon. | Click to run `~/.local/bin/session-menu` by default, or set your own launcher. |
+
+## Workspaces
+
+Rail reads workspace state and switches workspaces through Niri IPC on Niri and
+`ext-workspace-v1` on Umbriel 1.1.0 and Hyprland 0.57.2. Click and scroll were
+tested in single-monitor sessions. If you connect another monitor,
+the compositor controls which monitor gets keyboard focus after a switch.
+
+Rail matches each panel to an output by its connector name. When GTK has no
+connector name and the session has a single known output, Rail can use that
+output. If you want to run the panel without the workspace strip, omit
+`module "workspaces"` from the layout.
+
+- **Niri** keeps its workspace indices for `style "numbers"` and custom labels.
+- **Umbriel and Hyprland** use workspace coordinates when the compositor
+  supplies them. Otherwise Rail sorts numeric names by value, followed by
+  other names. `style "numbers"` and `label INDEX "text"` use the displayed
+  order on each output, starting at one.
 
 ## Text, icons, and click actions
 

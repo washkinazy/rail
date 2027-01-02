@@ -5,7 +5,7 @@ Name:           rail
 Version:        0.8.4
 # x-release-please-end
 Release:        1%{?dist}
-Summary:        Wayland status panel for Niri
+Summary:        GTK status panel for Wayland
 License:        MIT
 URL:            https://github.com/washkinazy/rail
 Source0:        https://github.com/washkinazy/rail/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
@@ -29,7 +29,7 @@ Provides:       vantage = %{version}-%{release}
 Obsoletes:      vantage < %{version}-%{release}
 
 %description
-Rail is a GTK 4 status panel for Niri with workspace, audio, privacy,
+Rail is a GTK 4 status panel for Wayland with workspace, audio, privacy,
 network and tray controls.
 
 %prep

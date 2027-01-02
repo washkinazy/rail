@@ -6,6 +6,7 @@ mod config;
 mod icons;
 mod panel;
 mod tray;
+mod workspaces;
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -19,11 +20,11 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use backend::{Audio, Camera, Metrics, Network, Privacy};
-use niri_ipc::Workspace;
+use workspaces::Snapshot;
 
 #[derive(Debug)]
 enum Message {
-    Workspaces(Option<Vec<Workspace>>),
+    Workspaces(Option<Snapshot>),
     Audio(Option<Audio>),
     Metrics(Metrics),
     Privacy(Option<Privacy>),

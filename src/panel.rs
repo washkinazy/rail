@@ -9,7 +9,6 @@ use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use niri_ipc::Workspace;
 use tokio::{
     runtime,
     sync::{Mutex, Semaphore, mpsc},
@@ -21,6 +20,7 @@ use crate::{
     bluetooth::{self, Bluetooth, BluetoothStatus},
     config::{ClickAction, Config, Entry, Module},
     icons, tray,
+    workspaces::{self, Snapshot, Target},
 };
 
 const BAR_HEIGHT: i32 = 34;
@@ -28,7 +28,7 @@ const NAME: &str = "rail";
 
 #[derive(Default)]
 struct State {
-    workspaces: Option<Vec<Workspace>>,
+    workspaces: Option<Snapshot>,
     audio: Option<Audio>,
     metrics: Option<Metrics>,
     camera: Option<Camera>,
@@ -44,7 +44,7 @@ struct Panel {
     state: RefCell<State>,
     bars: RefCell<Vec<Bar>>,
     runtime: runtime::Handle,
-    focus: mpsc::Sender<u64>,
+    focus: Option<mpsc::Sender<Target>>,
     adjust_audio: mpsc::Sender<AudioAction>,
     menu_generation: Cell<u64>,
     tray_requests: Arc<Semaphore>,
@@ -104,9 +104,9 @@ pub fn run(config: Config) -> Result<()> {
     let metrics = layout.contains(Module::Sysinfo);
     let network = layout.contains(Module::Network);
     let systray = layout.contains(Module::Systray);
-    if layout.contains(Module::Workspaces) {
-        runtime.spawn(backend::workspace_events(send.clone()));
-    }
+    let focus = layout
+        .contains(Module::Workspaces)
+        .then(|| workspaces::start(&runtime, send.clone()));
     if layout.contains(Module::Volume) {
         runtime.spawn(backend::audio_events(send.clone()));
     }
@@ -123,14 +123,6 @@ pub fn run(config: Config) -> Result<()> {
         runtime.spawn(tray::events(send.clone()));
     }
 
-    let (focus, mut focuses) = mpsc::channel(8);
-    runtime.spawn(async move {
-        while let Some(id) = focuses.recv().await {
-            if let Err(error) = backend::focus(id).await {
-                eprintln!("rail: focus workspace. {error:#}");
-            }
-        }
-    });
     let (adjust_audio, mut audio_actions) = mpsc::channel(8);
     runtime.spawn(async move {
         let lock = Arc::new(Mutex::new(()));
@@ -256,12 +248,14 @@ impl Panel {
         for monitor in monitors {
             if !bars.iter().any(|bar| bar.monitor == monitor) {
                 let bar = Bar::new(self, monitor);
-                bar.update_workspaces(self, &state);
                 bar.update_indicators(&state);
                 bar.update_tray(self, state.tray.as_ref());
                 bar.window.present();
                 bars.push(bar);
             }
+        }
+        for bar in bars.iter() {
+            bar.update_workspaces(self, &state);
         }
     }
 
@@ -320,8 +314,8 @@ impl Panel {
 
     fn scroll_workspace(&self, monitor: &gdk::Monitor, direction: f64) {
         let state = self.state.borrow();
-        let workspaces = workspaces_for(monitor, &state);
-        let Some(index) = workspaces.iter().position(|workspace| workspace.is_active) else {
+        let workspaces = workspace_strip(monitor, &state);
+        let Some(index) = workspaces.iter().position(|workspace| workspace.active) else {
             return;
         };
         let adjacent = if direction < 0.0 {
@@ -329,8 +323,10 @@ impl Panel {
         } else {
             Some(index + 1)
         };
-        if let Some(workspace) = adjacent.and_then(|index| workspaces.get(index)) {
-            let _ = self.focus.try_send(workspace.id);
+        if let Some(target) = adjacent.and_then(|index| workspaces.get(index)?.target)
+            && let Some(focus) = &self.focus
+        {
+            let _ = focus.try_send(target);
         }
     }
 
@@ -829,37 +825,39 @@ impl Bar {
 
     fn update_workspaces(&self, panel: &Panel, state: &State) {
         empty(&self.workspaces);
-        for workspace in workspaces_for(&self.monitor, state) {
+        for workspace in workspace_strip(&self.monitor, state) {
             let label = panel.config.workspaces.label(
-                workspace.idx,
+                workspace.index,
                 workspace.name.as_deref(),
-                workspace.is_active,
+                workspace.active,
             );
             let text = gtk::Label::new(Some(&label));
             text.set_single_line_mode(true);
             let button = gtk::Button::builder().child(&text).build();
             let identity = match workspace.name.as_deref().filter(|name| !name.is_empty()) {
-                Some(name) => format!("Workspace {}: {name}", workspace.idx),
-                None => format!("Workspace {}", workspace.idx),
+                Some(name) => format!("Workspace {}: {name}", workspace.index),
+                None => format!("Workspace {}", workspace.index),
             };
-            let hint = if workspace.is_urgent {
+            let hint = if workspace.urgent {
                 format!("{identity} (urgent)")
             } else {
                 identity
             };
             button.set_tooltip_text(Some(&hint));
             button.update_property(&[gtk::accessible::Property::Label(&hint)]);
-            if !workspace.is_active {
+            if !workspace.active {
                 button.add_css_class("flat");
             }
-            if workspace.is_urgent {
+            if workspace.urgent {
                 button.add_css_class("error");
             }
-            let id = workspace.id;
-            let focus = panel.focus.clone();
-            button.connect_clicked(move |_| {
-                let _ = focus.try_send(id);
-            });
+            if let (Some(target), Some(focus)) = (workspace.target, panel.focus.clone()) {
+                button.connect_clicked(move |_| {
+                    let _ = focus.try_send(target);
+                });
+            } else if !workspace.active {
+                button.set_sensitive(false);
+            }
             self.workspaces.append(&button);
         }
     }
@@ -1097,24 +1095,13 @@ impl Bar {
     }
 }
 
-fn workspaces_for<'a>(monitor: &gdk::Monitor, state: &'a State) -> Vec<&'a Workspace> {
-    let Some(workspaces) = &state.workspaces else {
-        return Vec::new();
-    };
-    let connector = monitor.connector();
-    let output = connector.as_deref().or_else(|| {
-        workspaces
-            .iter()
-            .find(|workspace| workspace.is_focused)?
-            .output
-            .as_deref()
-    });
-    let mut filtered = workspaces
-        .iter()
-        .filter(|workspace| workspace.output.as_deref() == output)
-        .collect::<Vec<_>>();
-    filtered.sort_by_key(|workspace| workspace.idx);
-    filtered
+fn workspace_strip<'a>(monitor: &gdk::Monitor, state: &'a State) -> Vec<&'a workspaces::Workspace> {
+    state.workspaces.as_ref().map_or_else(Vec::new, |snapshot| {
+        snapshot.for_output(
+            monitor.connector().as_deref(),
+            monitor.display().monitors().n_items(),
+        )
+    })
 }
 
 fn row(spacing: i32) -> gtk::Box {

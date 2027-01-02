@@ -10,11 +10,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use niri_ipc::{Action, Event, Reply, Request, Workspace, WorkspaceReferenceArg};
 use serde_json::Value;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
     sync::{Mutex, mpsc::Sender},
     time::{MissedTickBehavior, interval, sleep, timeout},
@@ -95,105 +93,6 @@ impl Launch {
 
 fn home_script(name: &str) -> Option<PathBuf> {
     env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin").join(name))
-}
-
-pub async fn focus(id: u64) -> Result<()> {
-    timeout(COMMAND_TIMEOUT, async {
-        let mut socket = niri_connection().await?;
-        send_niri(
-            &mut socket,
-            Request::Action(Action::FocusWorkspace {
-                reference: WorkspaceReferenceArg::Id(id),
-                skip_animation: false,
-            }),
-        )
-        .await?;
-        let mut reply = String::new();
-        BufReader::new(socket).read_line(&mut reply).await?;
-        serde_json::from_str::<Reply>(&reply)?.map_err(anyhow::Error::msg)?;
-        Ok(())
-    })
-    .await
-    .context("focus workspace timed out")?
-}
-
-async fn niri_connection() -> Result<UnixStream> {
-    let path = env::var_os("NIRI_SOCKET").context("NIRI_SOCKET is not set")?;
-    UnixStream::connect(path).await.context("connect to Niri")
-}
-
-async fn send_niri(socket: &mut UnixStream, request: Request) -> Result<()> {
-    let mut data = serde_json::to_vec(&request)?;
-    data.push(b'\n');
-    socket.write_all(&data).await?;
-    Ok(())
-}
-
-pub async fn workspace_events(tx: Sender<Message>) {
-    loop {
-        let mut workspaces = Vec::new();
-        let _: Result<()> = async {
-            let mut socket = niri_connection().await?;
-            send_niri(&mut socket, Request::EventStream).await?;
-            let mut events = BufReader::new(socket).lines();
-            let line = events
-                .next_line()
-                .await?
-                .context("Niri closed its event stream")?;
-            serde_json::from_str::<Reply>(&line)?.map_err(anyhow::Error::msg)?;
-            while let Some(line) = events.next_line().await? {
-                if let Ok(event) = serde_json::from_str::<Event>(&line)
-                    && apply_workspace_event(&mut workspaces, event)
-                {
-                    tx.send(Message::Workspaces(Some(workspaces.clone())))
-                        .await?;
-                }
-            }
-            Ok(())
-        }
-        .await;
-        if tx.send(Message::Workspaces(None)).await.is_err() {
-            return;
-        }
-        sleep(RETRY).await;
-    }
-}
-
-fn apply_workspace_event(workspaces: &mut Vec<Workspace>, event: Event) -> bool {
-    match event {
-        Event::WorkspacesChanged {
-            workspaces: snapshot,
-        } => {
-            *workspaces = snapshot;
-            true
-        }
-        Event::WorkspaceActivated { id, focused } => {
-            let Some(output) = workspaces
-                .iter()
-                .find(|workspace| workspace.id == id)
-                .map(|workspace| workspace.output.clone())
-            else {
-                return false;
-            };
-            for workspace in workspaces {
-                if workspace.output == output {
-                    workspace.is_active = workspace.id == id;
-                }
-                if focused {
-                    workspace.is_focused = workspace.id == id;
-                }
-            }
-            true
-        }
-        Event::WorkspaceUrgencyChanged { id, urgent } => {
-            let Some(workspace) = workspaces.iter_mut().find(|workspace| workspace.id == id) else {
-                return false;
-            };
-            workspace.is_urgent = urgent;
-            true
-        }
-        _ => false,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
