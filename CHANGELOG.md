@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.2](https://github.com/washkinazy/rail/compare/v0.9.1...v0.9.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* limit Rail selection borders to active workspaces ([#44](https://github.com/washkinazy/rail/issues/44)) ([9738e11](https://github.com/washkinazy/rail/commit/9738e112e1011b91f6198147d55da03cd925afbb))
+
 ## [0.9.1](https://github.com/washkinazy/rail/compare/v0.9.0...v0.9.1) (2027-01-02)
 
 
