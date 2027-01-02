@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/washkinazy/rail/compare/v0.9.0...v0.9.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* keep workspace buttons a consistent width ([#42](https://github.com/washkinazy/rail/issues/42)) ([eb20e9f](https://github.com/washkinazy/rail/commit/eb20e9f2991bf9dfa3cb2fccc258cde5f8d3955d))
+
 ## [0.9.0](https://github.com/washkinazy/rail/compare/v0.8.4...v0.9.0) (2027-01-02)
 
 
