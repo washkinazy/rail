@@ -218,6 +218,20 @@ fn install_css(display: &gdk::Display) {
              border-left-width: 1px;
              border-right-width: 1px;
          }
+         .rail-panel button.rail-workspace,
+         .rail-panel button.rail-borderless,
+         .rail-panel .rail-tray > button {
+             outline: none;
+             box-shadow: none;
+         }
+         .rail-panel button.rail-workspace:not(.flat) {
+             border-color: alpha(currentColor, 0.16);
+         }
+         .rail-panel button.rail-workspace.flat,
+         .rail-panel button.rail-borderless,
+         .rail-panel .rail-tray > button {
+             border-color: transparent;
+         }
          .rail-panel button.rail-workspace label {
              font-feature-settings: \"tnum\" 1;
          }
@@ -849,6 +863,7 @@ impl Bar {
             text.set_xalign(0.5);
             let button = gtk::Button::builder()
                 .width_request(WORKSPACE_WIDTH)
+                .focus_on_click(false)
                 .child(&text)
                 .build();
             button.add_css_class("rail-workspace");
@@ -1216,6 +1231,9 @@ impl Indicator {
             let button = gtk::Button::builder().child(&content).build();
             button.add_css_class("flat");
             button.add_css_class("rail-indicator");
+            if matches!(module, Module::Sysinfo | Module::Session) {
+                button.add_css_class("rail-borderless");
+            }
             let name = name.to_owned();
             button.connect_clicked(move |_| {
                 if let Err(error) = action.run() {
