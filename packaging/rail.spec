@@ -2,7 +2,7 @@
 
 Name:           rail
 # x-release-please-start-version
-Version:        0.8.3
+Version:        0.8.4
 # x-release-please-end
 Release:        1%{?dist}
 Summary:        Wayland status panel for Niri
