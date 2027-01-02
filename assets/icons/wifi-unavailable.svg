@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <defs>
+    <clipPath id="under-badge">
+      <path clip-rule="evenodd" d="M0 0h16v16H0zM12 7.6a4.4 4.4 0 1 0 0 8.8 4.4 4.4 0 1 0 0-8.8z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#under-badge)">
+    <path d="M.9 4.9a10.7 10.7 0 0 1 14.2 0l-1 1.1a9.2 9.2 0 0 0-12.2 0Zm2.4 2.55a7.1 7.1 0 0 1 9.4 0l-1 1.1a5.6 5.6 0 0 0-7.4 0Zm2.25 2.55a3.75 3.75 0 0 1 4.9 0l-1 1.1a2.25 2.25 0 0 0-2.9 0Z"/>
+    <circle cx="8" cy="13.1" r="1.05"/>
+  </g>
+  <path d="M9.63 10.42a2.35 2.35 0 1 1 4.7 0c0 1.46-1.66 1.65-1.66 2.52v.33h-1.35v-.46c0-1.43 1.65-1.67 1.65-2.4a1 1 0 0 0-2 0Z"/>
+  <circle cx="12" cy="14.85" r=".8"/>
+</svg>

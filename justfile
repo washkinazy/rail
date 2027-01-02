@@ -2,7 +2,7 @@ set positional-arguments
 
 fedora := env("RAIL_FEDORA", "45")
 cache_dir := "target/podman/" + fedora
-build_dir := cache_dir + "/build"
+build_dir := if env("GITHUB_ACTIONS", "") == "true" { "target" } else { cache_dir + "/build" }
 
 build: (_container "cargo" "build" "--release" "--locked")
 
@@ -61,6 +61,9 @@ check: test
 _container *args:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+        CARGO_TARGET_DIR="$PWD/{{build_dir}}" exec "$@"
+    fi
     fedora=${RAIL_FEDORA-45}
     case "$fedora" in
         45) pull=missing ;;

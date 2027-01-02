@@ -33,6 +33,7 @@ struct State {
     metrics: Option<Metrics>,
     camera: Option<Camera>,
     network: Option<Network>,
+    wifi_was_last_connected: bool,
     bluetooth: Option<Bluetooth>,
     privacy: Option<Privacy>,
     tray: Option<tray::Tray>,
@@ -67,9 +68,9 @@ struct Bar {
     window: gtk::Window,
     workspaces: gtk::Box,
     privacy: gtk::Box,
-    microphone: gtk::Label,
-    sharing: gtk::Label,
-    camera: gtk::Label,
+    microphone: gtk::Image,
+    sharing: gtk::Image,
+    camera: gtk::Image,
     clock: gtk::Label,
     cpu: Indicator,
     memory: Indicator,
@@ -217,6 +218,16 @@ fn install_css(display: &gdk::Display) {
          .rail-panel .rail-tray > button {
              padding-left: 3px;
              padding-right: 3px;
+         }
+         .rail-privacy-icon {
+             padding: 2px 5px;
+             border: 1px solid alpha(#d9a243, 0.52);
+             border-radius: 4px;
+             background-color: alpha(#d9a243, 0.17);
+         }
+         .rail-privacy-icon.unavailable {
+             border-color: alpha(currentColor, 0.27);
+             background-color: alpha(currentColor, 0.09);
          }",
     );
     gtk::style_context_add_provider_for_display(
@@ -282,6 +293,11 @@ impl Panel {
                 (false, false)
             }
             Message::Network(value) => {
+                match value.as_ref().map(|network| network.link) {
+                    Some(NetworkLink::Wifi(_)) => state.wifi_was_last_connected = true,
+                    Some(NetworkLink::Ethernet) => state.wifi_was_last_connected = false,
+                    _ => {}
+                }
                 state.network = value;
                 (false, false)
             }
@@ -701,11 +717,12 @@ impl Bar {
                 panel.scroll_workspace(&output, direction);
             }
         });
-        let microphone = label("Mic");
-        let sharing = label("Sharing");
-        let camera = label("Camera");
-        let privacy = row(8);
+        let microphone = indicator_icon("rail-microphone-symbolic");
+        let sharing = indicator_icon("rail-screen-share-symbolic");
+        let camera = indicator_icon("rail-camera-symbolic");
+        let privacy = row(4);
         for widget in [&microphone, &sharing, &camera] {
+            widget.add_css_class("rail-privacy-icon");
             privacy.append(widget);
         }
         let clock = label("");
@@ -731,7 +748,7 @@ impl Bar {
                 AudioAction::Lower
             });
         });
-        let network = Indicator::new(config, Module::Network, "Network", "rail-network-symbolic");
+        let network = Indicator::new(config, Module::Network, "Network", "rail-ethernet-symbolic");
         let bluetooth = Indicator::new(
             config,
             Module::Bluetooth,
@@ -857,29 +874,40 @@ impl Bar {
         let mic = privacy.filter(|value| !value.microphone.is_empty());
         self.microphone.set_visible(mic.is_some());
         if let Some(value) = mic {
-            self.microphone.set_tooltip_text(Some(&format!(
-                "Microphone in use\n{}",
-                value.microphone.join("\n")
-            )));
+            describe_privacy_icon(
+                &self.microphone,
+                "Microphone in use",
+                &value.microphone.join("\n"),
+            );
         }
         let screen = privacy.filter(|value| !value.screen.is_empty());
         self.sharing.set_visible(screen.is_some());
         self.privacy
             .set_visible(mic.is_some() || screen.is_some() || state.camera.is_some());
         if let Some(value) = screen {
-            self.sharing.set_tooltip_text(Some(&format!(
-                "Screen sharing or video capture\n{}",
-                value.screen.join("\n")
-            )));
+            describe_privacy_icon(
+                &self.sharing,
+                "Screen sharing or video capture",
+                &value.screen.join("\n"),
+            );
         }
         self.camera.set_visible(state.camera.is_some());
         if let Some(camera) = &state.camera {
-            self.camera.set_label(if camera.unavailable {
-                "Camera ?"
+            let (icon, description) = if camera.unavailable {
+                (
+                    "rail-camera-unavailable-symbolic",
+                    "Camera status unavailable",
+                )
             } else {
-                "Camera"
-            });
-            self.camera.set_tooltip_text(Some(&camera.details));
+                ("rail-camera-symbolic", "Camera in use")
+            };
+            if camera.unavailable {
+                self.camera.add_css_class("unavailable");
+            } else {
+                self.camera.remove_css_class("unavailable");
+            }
+            self.camera.set_icon_name(Some(icon));
+            describe_privacy_icon(&self.camera, description, &camera.details);
         }
         let cpu = state.metrics.as_ref().and_then(|metrics| metrics.cpu);
         let cpu = percentage(cpu);
@@ -916,11 +944,11 @@ impl Bar {
                 None,
             );
         }
-        self.update_network(state.network.as_ref());
+        self.update_network(state.network.as_ref(), state.wifi_was_last_connected);
         self.update_bluetooth(state.bluetooth.as_ref());
     }
 
-    fn update_network(&self, network: Option<&Network>) {
+    fn update_network(&self, network: Option<&Network>, wifi_was_last_connected: bool) {
         let details = Some(network.map_or("Network data unavailable", |network| &network.details));
         match network.map(|network| network.link) {
             Some(NetworkLink::Wifi(Some(signal))) => {
@@ -941,16 +969,31 @@ impl Bar {
                     .update("Ethernet", "", "rail-ethernet-symbolic", details)
             }
             Some(NetworkLink::Offline) => {
+                let icon = if wifi_was_last_connected {
+                    "rail-wifi-offline-symbolic"
+                } else {
+                    "rail-ethernet-offline-symbolic"
+                };
                 self.network
-                    .update("Offline", "", "rail-network-offline-symbolic", details)
+                    .update_icon_only("Network offline", icon, details);
             }
             Some(NetworkLink::Other) => {
-                self.network
-                    .update("Network", "", "rail-network-symbolic", details)
+                let icon = if wifi_was_last_connected {
+                    "rail-wifi-symbolic"
+                } else {
+                    "rail-ethernet-symbolic"
+                };
+                self.network.update("Network", "", icon, details)
             }
-            None => self
-                .network
-                .update("Network —", "—", "rail-network-offline-symbolic", details),
+            None => {
+                let icon = if wifi_was_last_connected {
+                    "rail-wifi-unavailable-symbolic"
+                } else {
+                    "rail-ethernet-unavailable-symbolic"
+                };
+                self.network
+                    .update_icon_only("Network status unavailable", icon, details);
+            }
         }
     }
 
@@ -1086,6 +1129,17 @@ fn label(value: &str) -> gtk::Label {
     label
 }
 
+fn indicator_icon(name: &str) -> gtk::Image {
+    let icon = gtk::Image::from_icon_name(name);
+    icon.set_pixel_size(16);
+    icon
+}
+
+fn describe_privacy_icon(icon: &gtk::Image, description: &str, details: &str) {
+    icon.update_property(&[gtk::accessible::Property::Label(description)]);
+    icon.set_tooltip_text(Some(&format!("{description}\n{details}")));
+}
+
 fn flat_button(value: &str) -> gtk::Button {
     let button = gtk::Button::with_label(value);
     button.add_css_class("flat");
@@ -1122,14 +1176,15 @@ struct Indicator {
     widget: gtk::Widget,
     text: gtk::Label,
     icon: Option<gtk::Image>,
+    use_icons: bool,
 }
 
 impl Indicator {
     fn new(config: &Config, module: Module, name: &str, icon_name: &str) -> Self {
         let content = row(4);
-        let icon = config.icons_for(module).then(|| {
-            let icon = gtk::Image::from_icon_name(icon_name);
-            icon.set_pixel_size(16);
+        let use_icons = config.icons_for(module);
+        let icon = (use_icons || module == Module::Network).then(|| {
+            let icon = indicator_icon(icon_name);
             content.append(&icon);
             icon
         });
@@ -1160,20 +1215,39 @@ impl Indicator {
         } else {
             content.upcast()
         };
-        let indicator = Self { widget, text, icon };
+        let indicator = Self {
+            widget,
+            text,
+            icon,
+            use_icons,
+        };
         indicator.update(name, "", icon_name, None);
         indicator
     }
 
     fn update(&self, text: &str, compact: &str, icon_name: &str, details: Option<&str>) {
-        let visible = if let Some(icon) = &self.icon {
-            if icon.icon_name().as_deref() != Some(icon_name) {
+        self.render(text, compact, icon_name, details, self.use_icons);
+    }
+
+    fn update_icon_only(&self, text: &str, icon_name: &str, details: Option<&str>) {
+        self.render(text, "", icon_name, details, true);
+    }
+
+    fn render(
+        &self,
+        text: &str,
+        compact: &str,
+        icon_name: &str,
+        details: Option<&str>,
+        show_icon: bool,
+    ) {
+        if let Some(icon) = &self.icon {
+            if show_icon && icon.icon_name().as_deref() != Some(icon_name) {
                 icon.set_icon_name(Some(icon_name));
             }
-            compact
-        } else {
-            text
-        };
+            icon.set_visible(show_icon);
+        }
+        let visible = if show_icon { compact } else { text };
         self.text.set_text(visible);
         self.text.set_visible(!visible.is_empty());
         self.widget.set_tooltip_text(details.or(Some(text)));

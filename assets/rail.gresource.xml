@@ -3,14 +3,20 @@
   <gresource prefix="/io/github/washkinazy/rail/icons/scalable/status">
     <file alias="rail-bluetooth-symbolic.svg">icons/bluetooth.svg</file>
     <file alias="rail-bluetooth-off-symbolic.svg">icons/bluetooth-off.svg</file>
+    <file alias="rail-camera-symbolic.svg">icons/camera.svg</file>
+    <file alias="rail-camera-unavailable-symbolic.svg">icons/camera-unavailable.svg</file>
     <file alias="rail-cpu-symbolic.svg">icons/cpu.svg</file>
+    <file alias="rail-ethernet-offline-symbolic.svg">icons/ethernet-offline.svg</file>
+    <file alias="rail-ethernet-unavailable-symbolic.svg">icons/ethernet-unavailable.svg</file>
     <file alias="rail-ethernet-symbolic.svg">icons/ethernet.svg</file>
     <file alias="rail-memory-symbolic.svg">icons/memory.svg</file>
-    <file alias="rail-network-symbolic.svg">icons/network.svg</file>
-    <file alias="rail-network-offline-symbolic.svg">icons/network-offline.svg</file>
+    <file alias="rail-microphone-symbolic.svg">icons/microphone.svg</file>
+    <file alias="rail-screen-share-symbolic.svg">icons/screen-share.svg</file>
     <file alias="rail-session-symbolic.svg">icons/session.svg</file>
     <file alias="rail-volume-symbolic.svg">icons/volume.svg</file>
     <file alias="rail-volume-muted-symbolic.svg">icons/volume-muted.svg</file>
+    <file alias="rail-wifi-offline-symbolic.svg">icons/wifi-offline.svg</file>
+    <file alias="rail-wifi-unavailable-symbolic.svg">icons/wifi-unavailable.svg</file>
     <file alias="rail-wifi-symbolic.svg">icons/wifi.svg</file>
   </gresource>
 </gresources>

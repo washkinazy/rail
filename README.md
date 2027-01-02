@@ -3,16 +3,21 @@
 Rail is a Rust and GTK 4 status panel for Niri. It displays a fixed top
 panel on each output and follows the desktop GTK settings.
 
+See the [module guide and previews](docs/modules.md) for the full catalog and
+where the icons and styles come from.
+
 - Click a workspace to focus it, or scroll through the workspaces on that monitor.
-- See active microphone and video capture streams. The camera indicator uses
-  the existing `~/.local/bin/waybar-camera` helper, including its device checks.
+- See microphone, screen sharing or video capture, and camera activity in
+  separate amber icon boxes. Hover for details. Inactive indicators disappear.
 - Click the clock to open a calendar beneath it. Use the arrows to browse months.
   Click the clock again or click outside the calendar to dismiss it.
 - See CPU and memory use and click either to open btop.
 - Scroll over volume to adjust the default output, right-click to mute, or
   left-click to open pavucontrol-qt. Rail uses WirePlumber directly through
   `wpctl` and refreshes on mixer events from `pactl subscribe`.
-- See the default network connection and Wi-Fi signal when available.
+- See the default network connection and Wi-Fi signal. A question-mark badge
+  means Rail could not determine the connection state. A circle-slash badge
+  means there is no default route.
 - Use StatusNotifier tray icons and menus. Rail registers as a second tray
   host when Waybar owns the watcher and provides a watcher when needed. It
   uses the active GTK icon theme for named icons and also accepts icons
@@ -45,10 +50,20 @@ Both debug and installed binaries run on the host and need `gtk4` and
 `gtk4-layer-shell` at runtime. Use the Fedora build target that matches your
 host.
 
-Rail uses Niri IPC, Wayland layer shell, the session D-Bus, and common Fedora
-desktop utilities. Audio and privacy use `wpctl`, `pactl`, and `pw-dump`.
-Network status uses `ip` and `nmcli`. The btop, mixer, camera, and session
-actions expect the same programs or scripts used by the existing panel.
+Rail uses Niri IPC and Wayland layer shell for the panel. The tray uses the
+session D-Bus, and Bluetooth uses BlueZ on the system D-Bus. Panel startup and
+per-display instance behavior were tested in nested Niri 26.04 sessions.
+Modules with external dependencies use the following commands when enabled.
+
+| Feature | Commands |
+| --- | --- |
+| Volume | `wpctl` controls the default output and `pactl` reports mixer changes. |
+| Microphone and video capture | `pw-dump` monitors active PipeWire streams. |
+| Camera device status | The optional `~/.local/bin/waybar-camera` helper checks camera devices. |
+| Network | `ip` reports default routes and `nmcli` adds connection and Wi-Fi details. |
+
+The default CPU, memory, volume, and session click actions also need their
+respective launchers. See [Click actions and icons](#click-actions-and-icons).
 
 ## Configuration
 
@@ -132,7 +147,8 @@ right-click mute work independently of the primary click action.
 | --- | --- | --- |
 | `sysinfo` | Open btop in Kitty from CPU or RAM | CPU and RAM |
 | `volume` | Open `pavucontrol-qt` | Speaker and muted speaker |
-| `network` | None | Ethernet, Wi-Fi, generic network, and offline |
+| `network` | None | Ethernet and Wi-Fi, with separate unknown and offline badges |
+| `privacy` | None | Microphone, screen sharing, and camera |
 | `bluetooth` | None | Bluetooth and Bluetooth off |
 | `session` | Run `~/.local/bin/session-menu` | Power button |
 
@@ -141,7 +157,10 @@ volume keep their percentage values. Wi-Fi shows signal strength when it is
 available, and Bluetooth shows the connected device count when nonzero. Put
 `icons #false` inside a module's block to keep its text, or use `icons #true`
 inside a block to enable just that module's icons. Existing configs default to
-text. The icons follow the GTK theme and are built into the executable.
+text. Privacy indicators and the unknown and offline network states always use
+icons. Network badges follow the last known Wi-Fi or Ethernet connection and
+use the Ethernet port if no connection type is known yet. The icons follow the
+GTK theme and are built into the executable.
 
 ### Bluetooth
 
