@@ -324,8 +324,11 @@ impl WorkspaceLabels {
         Ok(labels)
     }
 
-    pub fn label(&self, index: u8, name: Option<&str>, active: bool) -> String {
-        if let Some(label) = self.labels.get(&index) {
+    pub fn label(&self, index: usize, name: Option<&str>, active: bool) -> String {
+        if let Some(label) = u8::try_from(index)
+            .ok()
+            .and_then(|index| self.labels.get(&index))
+        {
             return label.clone();
         }
         match self.style {

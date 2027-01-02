@@ -1,12 +1,13 @@
 # Rail
 
-Rail is a Rust and GTK 4 status panel for Niri. It displays a fixed top
+Rail is a Rust and GTK 4 status panel for Wayland. It displays a fixed top
 panel on each output and follows the desktop GTK settings.
 
 See the [module guide and previews](docs/modules.md) for the full catalog and
 where the icons and styles come from.
 
-- Click a workspace to focus it, or scroll through the workspaces on that monitor.
+- Click a workspace to switch to it, or scroll through the workspaces on that
+  monitor.
 - See microphone, screen sharing or video capture, and camera activity in
   separate amber icon boxes. Hover for details. Inactive indicators disappear.
 - Click the clock to open a calendar beneath it. Use the arrows to browse months.
@@ -30,8 +31,8 @@ where the icons and styles come from.
 Install Podman and Just on the host. The Fedora build container supplies Rust
 and the development libraries. `just run` builds the debug binary in Podman and
 runs it in the foreground on your host, using the current graphical session.
-Run it from a terminal in Niri. To build the debug binary on its own, use
-`just debug`.
+Run it from a terminal in your Wayland session. To build the debug binary on
+its own, use `just debug`.
 
 ```sh
 just run
@@ -50,9 +51,12 @@ Both debug and installed binaries run on the host and need `gtk4` and
 `gtk4-layer-shell` at runtime. Use the Fedora build target that matches your
 host.
 
-Rail uses Niri IPC and Wayland layer shell for the panel. The tray uses the
-session D-Bus, and Bluetooth uses BlueZ on the system D-Bus. Panel startup and
-per-display instance behavior were tested in nested Niri 26.04 sessions.
+Rail uses Wayland layer shell for the panel and Niri IPC for workspaces on
+Niri. On Umbriel 1.1.0 and Hyprland 0.57.2 it uses `ext-workspace-v1`.
+Workspace highlighting, clicks, and scrolling were tested in isolated
+single-monitor sessions on all three compositors. Panel startup and per-display
+instance behavior were also tested in nested Niri 26.04 sessions. The tray
+uses the session D-Bus, and Bluetooth uses BlueZ on the system D-Bus.
 Modules with external dependencies use the following commands when enabled.
 
 | Feature | Commands |
@@ -115,6 +119,9 @@ workspaces {
   workspaces), `numbers`, and `circles`. Use `label INDEX "text"` to override
   an individual workspace's label on each output. Set `active-circle` and
   `inactive-circle` to choose different glyphs for the `circles` style.
+  See [Workspaces](docs/modules.md#workspaces) for how Rail orders and numbers
+  workspaces. To run the rest of the panel without the workspace strip, remove
+  `module "workspaces"` from your layout.
 
 ### Reusable separators
 
@@ -171,8 +178,10 @@ Bluetooth `on-click` command to open your preferred settings app.
 ## Local installation
 
 `just install` builds the release in Podman and installs `~/.local/bin/rail` and
-`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/rail.service`. The unit can be
-started from Niri’s startup configuration or from the running Wayland session.
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/rail.service`. Start the unit
+from the running Wayland session or from your compositor's startup
+configuration after it makes `WAYLAND_DISPLAY` available to the systemd user
+manager.
 
 ```sh
 just install
